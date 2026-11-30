@@ -551,6 +551,11 @@ impl GrblCore {
     pub fn projected_time(&self) -> TimeSpan {
         self.sh.tp().projected_target()
     }
+    /// Time left of the running job: projected minus elapsed, clamped at zero.
+    pub fn program_time_left(&self) -> TimeSpan {
+        let left = self.projected_time() - self.program_time();
+        if left.ticks() < 0 { TimeSpan::ZERO } else { left }
+    }
     /// `MachinePosition`.
     pub fn machine_position(&self) -> GPoint {
         self.s().mpos

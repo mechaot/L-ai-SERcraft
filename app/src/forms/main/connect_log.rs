@@ -213,11 +213,10 @@ impl ConnectLogForm {
         self.pb.base.set_range(0.0, core.program_target() as f64);
         self.pb.base.fill_color = th.log_back_color;
         self.pb.bars = vec![Bar { value: core.program_sent() as f64, color: th.preview_command_wait }, Bar { value: core.program_executed() as f64, color: th.preview_command_ok }];
-        let val = time_span_to_string(core.program_time(), TimePrecision::Minute, TimePrecision::Second, " ,", true);
-        self.pb.perc_string = if val != "now" {
-            val
-        } else if core.in_program() {
-            "0 sec".to_owned()
+        // time left of the running job; empty outside a job
+        self.pb.perc_string = if core.in_program() {
+            let val = time_span_to_string(core.program_time_left(), TimePrecision::Minute, TimePrecision::Second, " ,", true);
+            if val != "now" { val } else { "0 sec".to_owned() }
         } else {
             String::new()
         };

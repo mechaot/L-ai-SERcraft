@@ -12,6 +12,10 @@ newest first.
 - File list rows have a reload button (SVG, image, G-code): SVG layer settings follow by id, then by name, and the layer order stays; an image keeps its top-left corner and width. A `*` marks a file that changed on disk.
 - Status bar shows "Time Left" (projected minus elapsed) while a job runs.
 
+### Changed
+
+- Job progress bar (Connection panel) shows the time left of the running job instead of the elapsed time; it is empty when no job runs.
+
 ### Fixed
 
 - Job progress bar text is now black with a white halo, readable on the green bar.
