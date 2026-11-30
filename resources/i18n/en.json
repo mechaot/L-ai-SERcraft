@@ -125,6 +125,8 @@
  "ImageDock.EngraveSpeed": "Engraving speed",
  "ImageDock.ErrorInvalid": "Cannot generate: invalid size or quality",
  "ImageDock.ErrorPlacement": "Width and height must be greater than 0",
+ "ImageDock.Gamma": "Gamma",
+ "ImageDock.GammaTip": "Curve between Start and Stop. 1.00 = linear; above 1 mid grays get less power (lighter result), below 1 more power (darker). 0.10 to 10.00",
  "ImageDock.GroupMap": "Brightness to power",
  "ImageDock.GroupPosition": "Position [mm]",
  "ImageDock.LoadFailed": "The image could not be loaded: {0}",

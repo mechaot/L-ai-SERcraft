@@ -164,7 +164,7 @@ right ends at the machine's maximum S value.
 
 | rule | effect |
 |---|---|
-| *Start* gets **S-MAX**, *Stop* gets **S-MIN**, linear in between | normal map, e.g. Start 16, Stop 210: darker pixels burn harder |
+| *Start* gets **S-MAX**, *Stop* gets **S-MIN**, linear in between (with *Gamma* 1.00) | normal map, e.g. Start 16, Stop 210: darker pixels burn harder |
 | *Start* is larger than *Stop* | **inverted** map, e.g. Start 210, Stop 16: brighter pixels burn harder. Allowed, no warning |
 | brightness **outside** the range between both markers | power 0, **not burned**. The laser skips these parts with fast moves, which also shortens the job |
 | *Start* = *Stop* | only exactly this brightness burns, with S-MAX |
@@ -175,8 +175,14 @@ Notes:
   areas count as white.
 * The default map is 0 … 254: pure white (255) never burns, even when S-MIN is above 0. The last used map is
   the start value for the next image.
-* Without hardware PWM (*Support Hardware PWM* off in the settings) the S-MIN and S-MAX inputs are hidden and
-  every pixel inside the range burns fully (on/off).
+* **Gamma** (0.10 … 10.00, default 1.00 = linear) bends the curve between *Start* and *Stop*, like the
+  midtone slider of a levels tool: the position between the two markers (0 … 1) is raised to the power
+  1 / gamma. Above 1, mid grays get less power and the result gets lighter; below 1 they get more power and the
+  result gets darker. *Start* and *Stop* keep S-MAX and S-MIN. The curve in the histogram and the preview
+  follow. Example with Start 0, Stop 254, S-MIN 0, S-MAX 1000, mid gray 127: gamma 1 gives S500, gamma 2 gives
+  S293, gamma 0.5 gives S750. The last used gamma is the start value for the next image.
+* Without hardware PWM (*Support Hardware PWM* off in the settings) the S-MIN, S-MAX and Gamma inputs are hidden
+  and every pixel inside the range burns fully (on/off).
 
 ## Position and size
 

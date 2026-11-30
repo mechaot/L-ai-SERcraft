@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn layout_errors() {
-        let m = PowerMap { start: 0, stop: 254 };
+        let m = PowerMap::linear(0, 254);
         let ok = params(10.0, 5.0, 3.0, m);
         assert!(raster_layout(&ok).is_ok());
         let mut p = ok.clone();
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn layout_pixel_counts() {
-        let m = PowerMap { start: 0, stop: 254 };
+        let m = PowerMap::linear(0, 254);
         let (res, px) = raster_layout(&params(10.0, 5.0, 3.0, m)).unwrap();
         assert_eq!(res, 3.0);
         assert_eq!(px, (30, 15));
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn generate_places_job_in_rectangle() {
         let _g = settings_lock();
-        let m = PowerMap { start: 0, stop: 254 };
+        let m = PowerMap::linear(0, 254);
         // 8 x 4 px source, target 4 x 2 mm at 2 lines/mm = same size
         let img = gray_image(&columns(&[0, 0, 127, 127, 200, 200, 255, 255], 4));
         let p = params(4.0, 2.0, 2.0, m);
@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn generate_rescales_to_target_size() {
         let _g = settings_lock();
-        let m = PowerMap { start: 0, stop: 254 };
+        let m = PowerMap::linear(0, 254);
         // 16 x 8 px source squeezed to 6 x 3 mm at 1 line/mm
         let img = gray_image(&columns(&[0; 16], 8));
         let f = run(&img, &params(6.0, 3.0, 1.0, m));
@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn normal_map_levels() {
         let _g = settings_lock();
-        let m = PowerMap { start: 0, stop: 254 };
+        let m = PowerMap::linear(0, 254);
         let img = gray_image(&columns(&[0, 0, 127, 127, 200, 200, 255, 255], 4));
         let f = run(&img, &params(4.0, 2.0, 2.0, m));
         // black = S-MAX, mid gray 500, light gray 213 (1000 - 200 * 1000 / 254), white never burns
@@ -349,9 +349,21 @@ mod tests {
     }
 
     #[test]
+    fn gamma_changes_the_mid_gray_levels_only() {
+        let _g = settings_lock();
+        let img = gray_image(&columns(&[0, 0, 127, 127, 200, 200, 255, 255], 4));
+        let at = |gamma: f64| burn_levels(&run(&img, &params(4.0, 2.0, 2.0, PowerMap { start: 0, stop: 254, gamma })));
+        // gray 127 (t = 0.5): 1000 - 0.5^(1/g) * 1000; gray 200 (t = 0.787): 1000 - 0.787^(1/g) * 1000
+        assert_eq!(at(2.0), vec![113, 293, 1000]);
+        assert_eq!(at(0.5), vec![380, 750, 1000]);
+        // gamma 1 = the linear levels
+        assert_eq!(at(1.0), vec![213, 500, 1000]);
+    }
+
+    #[test]
     fn inverted_map_levels() {
         let _g = settings_lock();
-        let m = PowerMap { start: 254, stop: 0 };
+        let m = PowerMap::linear(254, 0);
         let img = gray_image(&columns(&[0, 0, 127, 127, 200, 200, 255, 255], 4));
         let mut p = params(4.0, 2.0, 2.0, m);
         p.min_power = 100;
@@ -366,12 +378,12 @@ mod tests {
         let _g = settings_lock();
         // everything outside [100, 150]: black and white only
         let img = gray_image(&columns(&[0, 0, 255, 255, 0, 255, 90, 160], 4));
-        let f = run(&img, &params(4.0, 2.0, 2.0, PowerMap { start: 100, stop: 150 }));
+        let f = run(&img, &params(4.0, 2.0, 2.0, PowerMap::linear(100, 150)));
         assert!(burn_levels(&f).is_empty());
         assert!(!lines(&f).iter().any(|l| l.raw.starts_with("G1")));
         // all-white image with the default map never burns either
         let white = gray_image(&columns(&[255; 8], 4));
-        let f = run(&white, &params(4.0, 2.0, 2.0, PowerMap { start: 0, stop: 254 }));
+        let f = run(&white, &params(4.0, 2.0, 2.0, PowerMap::linear(0, 254)));
         assert!(burn_levels(&f).is_empty());
     }
 
@@ -379,7 +391,7 @@ mod tests {
     fn equal_map_burns_one_brightness() {
         let _g = settings_lock();
         let img = gray_image(&columns(&[0, 0, 100, 100, 101, 101, 255, 255], 4));
-        let f = run(&img, &params(4.0, 2.0, 2.0, PowerMap { start: 100, stop: 100 }));
+        let f = run(&img, &params(4.0, 2.0, 2.0, PowerMap::linear(100, 100)));
         assert_eq!(burn_levels(&f), vec![1000]);
         // burning moves stay in the gray-100 columns (x 2..3 mm + 1 offset = 2..3)
         for l in lines(&f).iter().filter(|l| l.s == Some(1000.0)) {
@@ -393,7 +405,7 @@ mod tests {
     fn no_pwm_burns_only_in_range() {
         let _g = settings_lock();
         let img = gray_image(&columns(&[0, 0, 0, 0, 255, 255, 255, 255], 4));
-        let mut p = params(4.0, 2.0, 2.0, PowerMap { start: 0, stop: 0 });
+        let mut p = params(4.0, 2.0, 2.0, PowerMap::linear(0, 0));
         p.pwm = false;
         let f = run(&img, &p);
         let l = lines(&f);
@@ -407,7 +419,7 @@ mod tests {
             }
         }
         // swap the map: white half burns, black does not
-        p.map = PowerMap { start: 255, stop: 255 };
+        p.map = PowerMap::linear(255, 255);
         let f = run(&img, &p);
         let l = lines(&f);
         let burn_x: Vec<f64> = l.iter().filter(|c| c.raw.starts_with("G1")).filter_map(|c| c.x).collect();
@@ -421,7 +433,7 @@ mod tests {
         lg_base::settings::set("Unidirectional Engraving", false);
         lg_base::settings::set("Disable G0 fast skip", false);
         let img = Arc::new(gray_image(&columns(&[0, 0, 127, 127, 200, 200, 255, 255], 4)));
-        let p = params(4.0, 2.0, 2.0, PowerMap { start: 0, stop: 254 });
+        let p = params(4.0, 2.0, 2.0, PowerMap::linear(0, 254));
         let file = Arc::new(RwLock::new(GrblFile::new()));
         let go = |append: bool| {
             let (img, p) = (img.clone(), p.clone());

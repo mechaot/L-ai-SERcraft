@@ -52,6 +52,8 @@
  "ImageDock.EngraveSpeed": "Gravurgeschwindigkeit",
  "ImageDock.ErrorInvalid": "Erzeugung nicht möglich: ungültige Größe oder Qualität",
  "ImageDock.ErrorPlacement": "Breite und Höhe müssen größer als 0 sein",
+ "ImageDock.Gamma": "Gamma",
+ "ImageDock.GammaTip": "Kurve zwischen Start und Stopp. 1,00 = linear; über 1 bekommen mittlere Grautöne weniger Leistung (heller), unter 1 mehr Leistung (dunkler). 0,10 bis 10,00",
  "ImageDock.GroupMap": "Helligkeit zu Leistung",
  "ImageDock.GroupPosition": "Position [mm]",
  "ImageDock.LoadFailed": "Das Bild konnte nicht geladen werden: {0}",

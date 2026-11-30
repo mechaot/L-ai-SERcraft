@@ -67,6 +67,7 @@ pub struct BrightnessHistogram<'a> {
     start: &'a mut u8,
     stop: &'a mut u8,
     power: Option<PowerScale>,
+    gamma: f64,
     height: f32,
     id: Option<Id>,
     labels: (String, String),
@@ -77,7 +78,15 @@ impl<'a> BrightnessHistogram<'a> {
     ///
     /// `hist`: pixel count per brightness 0..=255. `start`/`stop`: marker values, edited in place.
     pub fn new(hist: &'a [u32; 256], start: &'a mut u8, stop: &'a mut u8) -> Self {
-        BrightnessHistogram { hist, start, stop, power: None, height: 110.0, id: None, labels: ("Start".into(), "Stop".into()) }
+        BrightnessHistogram { hist, start, stop, power: None, gamma: 1.0, height: 110.0, id: None, labels: ("Start".into(), "Stop".into()) }
+    }
+
+    /// Gamma of the power curve (default 1 = linear, see [`PowerMap`]).
+    ///
+    /// `g`: curve exponent.
+    pub fn gamma(mut self, g: f64) -> Self {
+        self.gamma = g;
+        self
     }
 
     /// Draw the power curve on a right-hand scale (without it the curve is on/off).
@@ -225,14 +234,11 @@ impl<'a> BrightnessHistogram<'a> {
         p.rect_stroke(plot, 0.0, border, egui::StrokeKind::Inside);
         p.rect_stroke(strip, 0.0, border, egui::StrokeKind::Inside);
 
-        // power curve: S-MAX at start, S-MIN at stop, zero outside
-        let map = PowerMap { start, stop };
+        // power curve: S-MAX at start, S-MIN at stop (bent by gamma), zero outside
+        let map = PowerMap { start, stop, gamma: self.gamma };
         let pts: Vec<Pos2> = (0..=255u8)
             .map(|b| {
-                let y = match self.power {
-                    Some(s) => (map.power(b, s.s_min, s.s_max) as f32 / s.s_limit.max(1) as f32).clamp(0.0, 1.0),
-                    None => f32::from(u8::from(map.in_range(b))),
-                };
+                let y = curve_fraction(&map, self.power, b);
                 Pos2::new(value_to_x(left, w, b), plot.bottom() - 1.0 - y * (plot.height() - 2.0))
             })
             .collect();
@@ -300,6 +306,17 @@ pub fn pick_marker(px: f32, x_start: f32, x_stop: f32, tol: f32) -> Option<Marke
         return Some(if px >= x_start { Marker::Stop } else { Marker::Start });
     }
     Some(if ds < dt { Marker::Start } else { Marker::Stop })
+}
+
+/// Height of the power curve at one brightness.
+///
+/// `map`: brightness to power map (with gamma). `power`: S range and full scale; None = on/off.
+/// `b`: brightness. Returns 0..=1 (power / full scale, or 1 inside the range for on/off).
+pub fn curve_fraction(map: &PowerMap, power: Option<PowerScale>, b: u8) -> f32 {
+    match power {
+        Some(s) => (map.power(b, s.s_min, s.s_max) as f32 / s.s_limit.max(1) as f32).clamp(0.0, 1.0),
+        None => f32::from(u8::from(map.in_range(b))),
+    }
 }
 
 /// Bar height on the log scale.
@@ -370,6 +387,27 @@ mod tests {
         assert!((bar_fraction(31, 1023) - 0.5).abs() < 1e-6);
         // a tiny bin stays visible next to a huge one
         assert!(bar_fraction(1, 1_000_000) > 0.04);
+    }
+
+    #[test]
+    fn curve_follows_gamma() {
+        let s = Some(PowerScale { s_min: 0, s_max: 1000, s_limit: 1000 });
+        let lin = PowerMap::linear(0, 254);
+        let light = PowerMap { gamma: 2.0, ..lin };
+        let dark = PowerMap { gamma: 0.5, ..lin };
+        // middle: linear 0.5, gamma 2 lower (less power), gamma 0.5 higher
+        assert!((curve_fraction(&lin, s, 127) - 0.5).abs() < 1e-6);
+        assert!((curve_fraction(&light, s, 127) - 0.293).abs() < 1e-6);
+        assert!((curve_fraction(&dark, s, 127) - 0.75).abs() < 1e-6);
+        // ends and outside unchanged
+        for m in [lin, light, dark] {
+            assert_eq!(curve_fraction(&m, s, 0), 1.0);
+            assert_eq!(curve_fraction(&m, s, 254), 0.0);
+            assert_eq!(curve_fraction(&m, s, 255), 0.0);
+        }
+        // on/off ignores gamma
+        assert_eq!(curve_fraction(&light, None, 127), 1.0);
+        assert_eq!(curve_fraction(&light, None, 255), 0.0);
     }
 
     #[test]
