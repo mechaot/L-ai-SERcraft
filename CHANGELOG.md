@@ -11,6 +11,7 @@ newest first.
 - File list rows have up/down buttons: reorder the loaded files, the program follows (blocked while a job runs).
 - File list rows have a reload button (SVG, image, G-code): SVG layer settings follow by id, then by name, and the layer order stays; an image keeps its top-left corner and width. A `*` marks a file that changed on disk.
 - Status bar shows "Time Left" (projected minus elapsed) while a job runs.
+- Raster image dock: *Gamma* input (0.10 to 10.00, default 1.00 = linear) bends the brightness to power curve between Start and Stop; above 1 mid grays burn lighter, below 1 darker. The histogram curve, the G-code and the preview follow; stored per file and as last used.
 
 ### Changed
 

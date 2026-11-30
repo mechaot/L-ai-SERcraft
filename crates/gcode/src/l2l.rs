@@ -16,20 +16,42 @@ use lg_raster::{rotate_flip, RotateFlipType};
 
 /// Brightness to power mapping of the image dock (not in C#, intentional deviation).
 ///
-/// `start` maps to S-MAX, `stop` to S-MIN, linear in between. `start > stop` is allowed
-/// (inverted: brighter = more power). Brightness outside `[min(start,stop), max(start,stop)]`
-/// gets power 0 (no burn).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `start` maps to S-MAX, `stop` to S-MIN. In between, the position `t` (0 at `start`, 1 at `stop`) is bent
+/// by `gamma` like the midtone slider of a levels tool: `t^(1/gamma)`. Gamma 1 is linear; above 1 mid grays
+/// get less power (lighter result), below 1 more (darker). `start > stop` is allowed (inverted: brighter =
+/// more power). Brightness outside `[min(start,stop), max(start,stop)]` gets power 0 (no burn).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PowerMap {
     pub start: u8,
     pub stop: u8,
+    /// Curve exponent, [`PowerMap::GAMMA_MIN`]..=[`PowerMap::GAMMA_MAX`]; 1 = linear.
+    pub gamma: f64,
 }
 
 impl PowerMap {
+    /// Smallest gamma.
+    pub const GAMMA_MIN: f64 = 0.1;
+    /// Largest gamma.
+    pub const GAMMA_MAX: f64 = 10.0;
+
+    /// Linear map (gamma 1).
+    ///
+    /// `start`: brightness with S-MAX. `stop`: brightness with S-MIN. Returns the map.
+    pub fn linear(start: u8, stop: u8) -> Self {
+        PowerMap { start, stop, gamma: 1.0 }
+    }
+
+    /// Gamma safe to use.
+    ///
+    /// `g`: any value. Returns 1 for NaN / infinite, else `g` clamped to `GAMMA_MIN..=GAMMA_MAX`.
+    pub fn sanitize_gamma(g: f64) -> f64 {
+        if g.is_finite() { g.clamp(Self::GAMMA_MIN, Self::GAMMA_MAX) } else { 1.0 }
+    }
+
     /// Power for one brightness value.
     ///
     /// `brightness`: pixel brightness 0..=255 (0 black). `min`,`max`: S-MIN / S-MAX (any order).
-    /// Returns 0 outside the range, else the linear value (rounded half away from zero,
+    /// Returns 0 outside the range, else the value on the gamma curve (rounded half away from zero,
     /// clamped to the min..max span). `start == stop` burns only that brightness, at `max`.
     pub fn power(&self, brightness: u8, min: i32, max: i32) -> i32 {
         let (lo, hi) = (self.start.min(self.stop), self.start.max(self.stop));
@@ -41,11 +63,18 @@ impl PowerMap {
         if self.start == self.stop {
             return max;
         }
-        // linear part in f64 (multiply first, divide once), one rounding
-        let num = (brightness as f64 - self.start as f64) * (min as f64 - max as f64);
-        let v = (max as f64 + num / (self.stop as f64 - self.start as f64)).round() as i32;
+        let (b, s0, s1, mn, mx) = (f64::from(brightness), f64::from(self.start), f64::from(self.stop), f64::from(min), f64::from(max));
+        let gamma = Self::sanitize_gamma(self.gamma);
+        let v = if (gamma - 1.0).abs() < 1e-9 {
+            // linear in f64 (multiply first, divide once), one rounding: exact results of the plain map
+            mx + (b - s0) * (mn - mx) / (s1 - s0)
+        } else {
+            // position 0..=1 inside the range (also for an inverted map), bent by the gamma curve
+            let t = ((b - s0) / (s1 - s0)).clamp(0.0, 1.0);
+            mx + t.powf(1.0 / gamma) * (mn - mx)
+        };
         // clamp guard against min > max (f64/i32 clamp would panic)
-        v.clamp(min.min(max), min.max(max))
+        (v.round() as i32).clamp(min.min(max), min.max(max))
     }
 
     /// Range test for the non-PWM (on/off) mode.
@@ -493,7 +522,69 @@ mod tests {
     use image::Rgba;
 
     fn map(start: u8, stop: u8) -> PowerMap {
-        PowerMap { start, stop }
+        PowerMap::linear(start, stop)
+    }
+
+    fn gmap(start: u8, stop: u8, gamma: f64) -> PowerMap {
+        PowerMap { start, stop, gamma }
+    }
+
+    #[test]
+    fn gamma_one_is_the_linear_map() {
+        for (start, stop) in [(16u8, 210u8), (210, 16), (0, 255), (0, 2), (3, 9)] {
+            for b in 0..=255u8 {
+                for (mn, mx) in [(0, 1000), (100, 900), (0, 5), (800, 200)] {
+                    assert_eq!(gmap(start, stop, 1.0).power(b, mn, mx), map(start, stop).power(b, mn, mx));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gamma_bends_the_middle_and_keeps_the_ends() {
+        // midpoint t = 0.5 of 0..254 at b = 127
+        // gamma 2: 0.5^(1/2) = 0.7071 -> 1000 - 707.1 = 293 (less power, lighter)
+        assert_eq!(gmap(0, 254, 2.0).power(127, 0, 1000), 293);
+        // gamma 0.5: 0.5^2 = 0.25 -> 750 (more power, darker)
+        assert_eq!(gmap(0, 254, 0.5).power(127, 0, 1000), 750);
+        for g in [0.1, 0.5, 1.0, 2.2, 10.0] {
+            for m in [gmap(16, 210, g), gmap(210, 16, g)] {
+                // ends: start = S-MAX, stop = S-MIN, outside = 0
+                assert_eq!(m.power(m.start, 100, 900), 900, "g={g} {m:?}");
+                assert_eq!(m.power(m.stop, 100, 900), 100, "g={g} {m:?}");
+                assert_eq!(m.power(0, 100, 900), 0);
+                assert_eq!(m.power(255, 100, 900), 0);
+            }
+            // monotonic from start to stop, inside min..max
+            let mut prev = i32::MAX;
+            for b in 16..=210u8 {
+                let p = gmap(16, 210, g).power(b, 100, 900);
+                assert!(p <= prev && (100..=900).contains(&p), "g={g} b={b} p={p}");
+                prev = p;
+            }
+        }
+    }
+
+    #[test]
+    fn gamma_inverted_map_bends_towards_stop_too() {
+        // inverted: t still runs from start (S-MAX) to stop (S-MIN), so gamma > 1 lowers the middle
+        let (lin, bent) = (map(210, 16).power(113, 0, 1000), gmap(210, 16, 2.0).power(113, 0, 1000));
+        assert_eq!(lin, 500);
+        assert!(bent < lin, "{bent}");
+        assert_eq!(bent, gmap(16, 210, 2.0).power(113, 0, 1000));
+    }
+
+    #[test]
+    fn bad_gamma_is_sanitized() {
+        assert_eq!(PowerMap::sanitize_gamma(f64::NAN), 1.0);
+        assert_eq!(PowerMap::sanitize_gamma(f64::INFINITY), 1.0);
+        assert_eq!(PowerMap::sanitize_gamma(0.0), 0.1);
+        assert_eq!(PowerMap::sanitize_gamma(-3.0), 0.1);
+        assert_eq!(PowerMap::sanitize_gamma(50.0), 10.0);
+        assert_eq!(PowerMap::sanitize_gamma(1.8), 1.8);
+        // never panics or divides by zero, NaN acts linear
+        assert_eq!(gmap(0, 254, f64::NAN).power(127, 0, 1000), map(0, 254).power(127, 0, 1000));
+        assert_eq!(gmap(0, 254, 0.0).power(127, 0, 1000), gmap(0, 254, 0.1).power(127, 0, 1000));
     }
 
     #[test]

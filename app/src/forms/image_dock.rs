@@ -36,6 +36,7 @@ const SETS_KEY: &str = "ImageDock.ImageSets";
 /// Settings of the brightness map (last used).
 const MAP_START_KEY: &str = "ImageDock.MapStart";
 const MAP_STOP_KEY: &str = "ImageDock.MapStop";
+const MAP_GAMMA_KEY: &str = "ImageDock.MapGamma";
 
 /// Most files kept in the per-file store.
 const MAX_SETS: usize = 50;
@@ -70,6 +71,9 @@ struct ImageUi {
     start: u8,
     /// Brightness that burns with S-MIN.
     stop: u8,
+    /// Curve between start and stop (1 = linear, see [`PowerMap`]); missing in sets saved before gamma existed.
+    #[serde(default = "linear_gamma")]
+    gamma: f64,
     mark_speed: i32,
     min_power: i32,
     max_power: i32,
@@ -89,6 +93,7 @@ impl ImageUi {
         }
         self.laser_on = self.laser_on.min(LASER_OPTIONS.len() - 1);
         self.mark_speed = self.mark_speed.max(1);
+        self.gamma = sanitize_gamma(self.gamma);
         self
     }
 
@@ -154,6 +159,18 @@ impl ImageUi {
 /// `w`/`h`: sides in mm.
 fn usable_size(w: f32, h: f32) -> bool {
     w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
+}
+
+/// Serde default of [`ImageUi::gamma`]. Returns 1 (linear).
+fn linear_gamma() -> f64 {
+    1.0
+}
+
+/// Gamma as the input shows it.
+///
+/// `g`: any value. Returns `g` inside the allowed range, rounded to 2 decimals (NaN / infinite = 1).
+fn sanitize_gamma(g: f64) -> f64 {
+    (PowerMap::sanitize_gamma(g) * 100.0).round() / 100.0
 }
 
 /// Saved values of one image file.
@@ -244,6 +261,7 @@ fn settings_values(limits: &Limits, max_quality: f64, img_w: u32, img_h: u32) ->
         direction,
         start: get::<i32>(MAP_START_KEY, 0).clamp(0, 255) as u8,
         stop: get::<i32>(MAP_STOP_KEY, 254).clamp(0, 255) as u8,
+        gamma: get::<f64>(MAP_GAMMA_KEY, 1.0),
         mark_speed: get("GrayScaleConversion.Gcode.Speed.Mark", 1000),
         min_power: get("GrayScaleConversion.Gcode.LaserOptions.PowerMin", 0),
         max_power: get("GrayScaleConversion.Gcode.LaserOptions.PowerMax", limits.max_pwm),
@@ -398,7 +416,7 @@ impl ImageDock {
             y1: v.y1,
             quality: v.quality,
             direction: dir_from_name(&v.direction),
-            map: PowerMap { start: v.start, stop: v.stop },
+            map: PowerMap { start: v.start, stop: v.stop, gamma: v.gamma },
             mark_speed: v.mark_speed,
             min_power: v.min_power,
             max_power: v.max_power,
@@ -502,6 +520,7 @@ impl ImageDock {
         set("GrayScaleConversion.Gcode.ImageSize.H", v.y1 - v.y0);
         set(MAP_START_KEY, i32::from(v.start));
         set(MAP_STOP_KEY, i32::from(v.stop));
+        set(MAP_GAMMA_KEY, v.gamma);
         // per-file store
         if let Some(src) = &self.source {
             let mut sets = load_sets();
@@ -623,7 +642,7 @@ impl ImageDock {
             if let Some(src) = &self.source {
                 let mut h = BrightnessHistogram::new(&src.hist, &mut start, &mut stop).id(Id::unique("image-hist")).labels(&tr_plain("ImageDock.Start"), &tr_plain("ImageDock.Stop"));
                 if self.support_pwm {
-                    h = h.power(PowerScale { s_min: self.v.min_power, s_max: self.v.max_power, s_limit: self.limits.max_pwm.max(1) });
+                    h = h.power(PowerScale { s_min: self.v.min_power, s_max: self.v.max_power, s_limit: self.limits.max_pwm.max(1) }).gamma(self.v.gamma);
                 }
                 if h.show(ui).committed {
                     *edited = true;
@@ -641,6 +660,20 @@ impl ImageDock {
                 }
             });
             (self.v.start, self.v.stop) = (a.clamp(0, 255) as u8, b.clamp(0, 255) as u8);
+            // gamma bends the power curve; on/off burning has no curve
+            if self.support_pwm {
+                ui.horizontal(|ui| {
+                    ui.label(tr_plain("ImageDock.Gamma")).on_hover_text(tr_plain("ImageDock.GammaTip"));
+                    let mut g = self.v.gamma as f32;
+                    let (lo, hi) = (PowerMap::GAMMA_MIN as f32, PowerMap::GAMMA_MAX as f32);
+                    let out = DecimalInputRanged::new(&mut g).range(lo, hi).decimals(2).force_min_max(true).width(43.0).id(Id::unique("image-gamma")).show(ui);
+                    out.response.on_hover_text(tr_plain("ImageDock.GammaTip"));
+                    if let Some((_, nv)) = out.committed {
+                        self.v.gamma = sanitize_gamma(f64::from(nv));
+                        *edited = true;
+                    }
+                });
+            }
             ui.label(RichText::new(self.map_info(self.v.start, self.v.stop)).small());
         });
     }
@@ -969,7 +1002,7 @@ mod tests {
     #[test]
     fn stored_values_are_sanitized() {
         let dirs = raster_directions();
-        let v = ImageUi { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, quality: 99.0, direction: "NewHilbert".into(), start: 0, stop: 1, mark_speed: 0, min_power: 0, max_power: 5, laser_on: 7 }.sanitized(20.0, &dirs);
+        let v = ImageUi { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, quality: 99.0, direction: "NewHilbert".into(), start: 0, stop: 1, gamma: 1.0, mark_speed: 0, min_power: 0, max_power: 5, laser_on: 7 }.sanitized(20.0, &dirs);
         assert_eq!((v.quality, v.direction.as_str(), v.mark_speed, v.laser_on), (20.0, "Horizontal", 1, 1));
         let v = ImageUi { quality: f64::NAN, ..v }.sanitized(20.0, &dirs);
         assert_eq!(v.quality, 3.0);
@@ -1161,7 +1194,7 @@ mod tests {
         let mut rig = Rig::new(&[]);
         let mut d = image_dock(&p);
         assert_eq!(pump(&mut rig, &mut d), Some(true));
-        d.v = ImageUi { x0: 3.0, y0: 4.0, x1: 63.0, y1: 34.0, quality: 4.5, direction: "Vertical".into(), start: 20, stop: 200, mark_speed: 1500, min_power: 50, max_power: 800, laser_on: 1 };
+        d.v = ImageUi { x0: 3.0, y0: 4.0, x1: 63.0, y1: 34.0, quality: 4.5, direction: "Vertical".into(), start: 20, stop: 200, gamma: 1.0, mark_speed: 1500, min_power: 50, max_power: 800, laser_on: 1 };
         d.mark_dirty();
         assert_eq!(pump(&mut rig, &mut d), Some(true));
         let get = |k: &str| lg_base::settings::get(k, -1i32);
@@ -1190,7 +1223,7 @@ mod tests {
 
     #[test]
     fn store_dedups_by_path_newest_wins_and_caps() {
-        let v = ImageUi { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, quality: 3.0, direction: "Horizontal".into(), start: 0, stop: 254, mark_speed: 1000, min_power: 0, max_power: 1000, laser_on: 0 };
+        let v = ImageUi { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, quality: 3.0, direction: "Horizontal".into(), start: 0, stop: 254, gamma: 1.0, mark_speed: 1000, min_power: 0, max_power: 1000, laser_on: 0 };
         let set = |path: &str, t: u64| StoredSet { path: path.into(), saved_unix_secs: t, values: v.clone() };
         let mut s = Vec::new();
         merge_set(&mut s, set("a", 10));
@@ -1233,7 +1266,7 @@ mod tests {
 
     /// Values with only the box set, the rest default. `x0`/`y0`/`x1`/`y1`: corners in mm. Returns the values.
     fn boxed(x0: f32, y0: f32, x1: f32, y1: f32) -> ImageUi {
-        ImageUi { x0, y0, x1, y1, quality: 3.0, direction: "Horizontal".into(), start: 0, stop: 254, mark_speed: 1000, min_power: 0, max_power: 1000, laser_on: 0 }
+        ImageUi { x0, y0, x1, y1, quality: 3.0, direction: "Horizontal".into(), start: 0, stop: 254, gamma: 1.0, mark_speed: 1000, min_power: 0, max_power: 1000, laser_on: 0 }
     }
 
     #[test]
@@ -1383,6 +1416,61 @@ mod tests {
     }
 
     #[test]
+    fn gamma_input_reaches_the_gcode_and_is_stored() {
+        let _g = settings_guard();
+        // mid gray everywhere: t = 0.5 on the default 0..254 map
+        let p = write_png("gamma", 20, 10, |_| 127);
+        let mut h = Harness::new();
+        open_in_dock(&mut h, &p);
+        assert_eq!(h.image().v.gamma, 1.0);
+        assert!(h.shows("1.00"));
+        let (min, max) = (h.image().v.min_power, h.image().v.max_power);
+        let at = |g: f64| PowerMap { start: 0, stop: 254, gamma: g }.power(127, min, max) as i64;
+        assert_eq!(burn_levels(&h.all_lines()), vec![at(1.0)]);
+
+        // gamma 2: less power for the mid gray, the preview gets the new S value
+        h.type_into("image-gamma", "2");
+        h.settle();
+        assert_eq!(h.image().v.gamma, 2.0);
+        assert!(at(2.0) < at(1.0));
+        assert_eq!(burn_levels(&h.all_lines()), vec![at(2.0)]);
+        // stored as last used
+        assert_eq!(lg_base::settings::get(MAP_GAMMA_KEY, -1.0f64), 2.0);
+
+        // out of range is rejected, the value stays
+        for bad in ["20", "0.05", "0"] {
+            h.type_into("image-gamma", bad);
+            assert_eq!(h.image().v.gamma, 2.0, "{bad}");
+        }
+        // two decimals
+        h.type_into("image-gamma", "0.456");
+        h.settle();
+        assert_eq!(h.image().v.gamma, 0.46);
+        assert_eq!(burn_levels(&h.all_lines()), vec![at(0.46)]);
+        assert!(at(0.46) > at(1.0));
+
+        // the next image starts from the last used gamma
+        let p2 = write_png("gamma2", 10, 10, |_| 0);
+        let d = image_dock(&p2);
+        assert_eq!(d.v.gamma, 0.46);
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(&p2);
+    }
+
+    #[test]
+    fn sets_saved_before_gamma_load_as_linear() {
+        let old = r#"{"path":"/x.png","saved_unix_secs":5,"values":{"x0":0.0,"y0":0.0,"x1":10.0,"y1":10.0,"quality":3.0,"direction":"Horizontal","start":0,"stop":254,"mark_speed":1000,"min_power":0,"max_power":1000,"laser_on":0}}"#;
+        let set: StoredSet = serde_json::from_str(old).unwrap();
+        assert_eq!(set.values.gamma, 1.0);
+        // broken or hand-edited values are repaired
+        let mut v = set.values;
+        for (g, want) in [(f64::NAN, 1.0), (0.0, 0.1), (99.0, 10.0), (1.234, 1.23)] {
+            v.gamma = g;
+            assert_eq!(v.clone().sanitized(20.0, &raster_directions()).gamma, want, "{g}");
+        }
+    }
+
+    #[test]
     fn direction_combo_and_laser_mode_reach_the_gcode() {
         let _g = settings_guard();
         let p = write_png("combo", 20, 20, |_| 0);
@@ -1412,6 +1500,7 @@ mod tests {
         open_in_dock(&mut h, &p);
         assert!(h.ctx.read_response(egui::Id::unique("image-smax")).is_none());
         assert!(h.ctx.read_response(egui::Id::unique("image-smin")).is_none());
+        assert!(h.ctx.read_response(egui::Id::unique("image-gamma")).is_none());
         assert!(h.ctx.read_response(egui::Id::unique("image-start")).is_some());
         assert!(h.shows(&tr_fmt("ImageDock.MapOnOff", &[&0, &254])));
         let l = h.all_lines();
