@@ -163,6 +163,7 @@
  "JobDock.Lines": "{0} lines",
  "JobDock.MoveDown": "Move this file later in the job (after the next file)",
  "JobDock.MoveUp": "Move this file earlier in the job (before the previous file)",
+ "JobDock.NoFiles": "No file loaded",
  "JobDock.Program": "(program)",
  "JobDock.Reload": "Reload this file from disk (settings and order stay)",
  "JobDock.Remove": "Remove this file from the job",

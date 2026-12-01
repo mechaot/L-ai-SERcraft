@@ -236,6 +236,11 @@ impl Harness {
         self.all_lines()[r].to_vec()
     }
 
+    /// Screen rectangle of the append button of the file list (last frame).
+    pub fn append_rect(&self) -> egui::Rect {
+        self.job.test_append_rect()
+    }
+
     /// Screen rectangle of the remove button of list row `idx` (last frame). `idx`: row.
     pub fn row_remove_rect(&self, idx: usize) -> egui::Rect {
         self.job.test_remove_rect(idx)

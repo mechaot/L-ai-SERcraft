@@ -250,7 +250,11 @@ one **block** of G-code per file, in the order of the list.
 
 ## The file list
 
-The top of the dock shows a group *Files* with one row per loaded file:
+The top of the dock always shows a group *Files*, with one row per loaded file (*No file loaded* while it is
+empty). The folder icon with the plus under the rows does the same as *File ▸ Append File*: it opens the file
+chooser and adds the file behind the others. It is disabled while a job runs, like the menu entry.
+
+Each row has:
 
 * a short type tag (*SVG*, *IMG*, *G-code*) and the file name. Hover the name for the full path.
 * *…* behind the name while the file is generated, a red *!* when it failed. Hover the mark for the reason.

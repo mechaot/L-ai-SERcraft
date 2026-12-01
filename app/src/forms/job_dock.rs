@@ -39,6 +39,23 @@ pub enum JobAction {
     OpenPresetEditor,
     /// Open the image of item `id` in the classic raster import dialog (see [`JobDock::begin_classic`]).
     OpenClassic { id: u64 },
+    /// Add a file to the job, like *File > Append File*.
+    AppendFile,
+}
+
+/// What was clicked in the file list in one frame.
+#[derive(Default)]
+struct ListClicks {
+    /// A row: id of its file.
+    select: Option<u64>,
+    /// A remove button: id of its file.
+    remove: Option<u64>,
+    /// A move button: id of its file and true for up.
+    mv: Option<(u64, bool)>,
+    /// A reload button: id of its file.
+    reload: Option<u64>,
+    /// The append button.
+    append: bool,
 }
 
 /// What a file of the job is.
@@ -247,6 +264,9 @@ pub struct JobDock {
     /// Test only: remove-button rectangle of every list row of the last frame (item id, rect).
     #[cfg(test)]
     remove_rects: std::cell::RefCell<Vec<(u64, egui::Rect)>>,
+    /// Test only: append-button rectangle of the last frame.
+    #[cfg(test)]
+    append_rect: std::cell::Cell<Option<egui::Rect>>,
 }
 
 impl JobDock {
@@ -262,7 +282,7 @@ impl JobDock {
     /// `core`: engine. `defaults`: editor for the no-file state. Returns a dock without files.
     pub fn with_defaults(core: Arc<GrblCore>, defaults: ParamsDock) -> Self {
         let seen_serial = core.loaded_file().read().map(|f| f.load_serial()).unwrap_or(0);
-        JobDock { core, defaults, items: Vec::new(), selected: None, next_id: 1, running: None, pending_static: None, seen_serial, paused: false, revision: 1, last_file_check: None, item_rev_sum: 0, #[cfg(test)] remove_rects: Default::default() }
+        JobDock { core, defaults, items: Vec::new(), selected: None, next_id: 1, running: None, pending_static: None, seen_serial, paused: false, revision: 1, last_file_check: None, item_rev_sum: 0, #[cfg(test)] remove_rects: Default::default(), #[cfg(test)] append_rect: Default::default() }
     }
 
     // ------------------------------------------------------------------ items
@@ -1013,25 +1033,25 @@ impl JobDock {
         let mut actions = Vec::new();
         ui.label(RichText::new(tr_plain("ParamsDock.Title")).strong());
         ui.add_space(2.0);
-        let (mut select, mut remove, mut mv, mut reload) = (None, None, None, None);
-        if !self.items.is_empty() {
-            (select, remove, mv, reload) = self.files_group(ui);
-            ui.add_space(4.0);
-        }
+        let clicks = self.files_group(ui);
+        ui.add_space(4.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.editor(ui, &mut actions));
         // a click on a row takes effect after the old editor had its frame (a text edit commits into the right file)
-        if let Some(id) = select.filter(|id| self.index_of(*id).is_some()) {
+        if let Some(id) = clicks.select.filter(|id| self.index_of(*id).is_some()) {
             self.selected = Some(id);
             self.revision += 1;
         }
-        if let Some(id) = remove {
+        if let Some(id) = clicks.remove {
             self.remove(id);
         }
-        if let Some((id, up)) = mv {
+        if let Some((id, up)) = clicks.mv {
             self.move_item(id, up);
         }
-        if let Some(id) = reload {
+        if let Some(id) = clicks.reload {
             self.reload_item(id);
+        }
+        if clicks.append {
+            actions.push(JobAction::AppendFile);
         }
         // edits of this frame start their generation now
         self.schedule(true);
@@ -1076,65 +1096,80 @@ impl JobDock {
         });
     }
 
-    /// The "Files" group: one row per file.
+    /// The "Files" group, also without files: one row per file, then the append button (enabled like
+    /// *File > Append File*).
     ///
-    /// `ui`: parent. Returns what was clicked: a row (id), a remove button (id), a move button (id, up) and a
-    /// reload button (id).
-    #[allow(clippy::type_complexity)]
-    fn files_group(&self, ui: &mut Ui) -> (Option<u64>, Option<u64>, Option<(u64, bool)>, Option<u64>) {
-        let (mut select, mut remove, mut mv, mut reload) = (None, None, None, None);
+    /// `ui`: parent. Returns what was clicked.
+    fn files_group(&self, ui: &mut Ui) -> ListClicks {
+        let mut c = ListClicks::default();
         let selected = self.selected;
         let can_remove = self.running.is_none();
         let items = &self.items;
+        let can_append = self.core.can_load_new_file();
         #[cfg(test)]
         self.remove_rects.borrow_mut().clear();
         grbl_group_box_wide(ui, &tr_plain("JobDock.Files"), |ui| {
             let row_h = ui.spacing().interact_size.y;
             let max_h = (row_h + ui.spacing().item_spacing.y) * MAX_ROWS as f32;
-            egui::ScrollArea::vertical().id_salt("job-files").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-                for (idx, it) in items.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.add_sized([TAG_W, row_h], egui::Label::new(RichText::new(it.tag()).small().weak()));
-                        let w = (ui.available_width() - STATE_W - 4.0 * 17.0 - 6.0 * 4.0).max(40.0);
-                        let r = ui.add_sized([w, row_h], egui::Button::selectable(selected == Some(it.id), (RichText::new(&it.name), egui::Atom::grow())).truncate());
-                        let tip = it.path.as_ref().map_or_else(|| it.name.clone(), |p| p.to_string_lossy().into_owned());
-                        if r.on_hover_text(tip).clicked() {
-                            select = Some(it.id);
-                        }
-                        // state: error mark (tooltip = text), dots while generating
-                        if let Some(p) = it.problem() {
-                            ui.add_sized([STATE_W, row_h], egui::Label::new(RichText::new("!").strong().color(ui.visuals().error_fg_color))).on_hover_text(p);
-                        } else if it.in_flight() {
-                            ui.add_sized([STATE_W, row_h], egui::Label::new("…"));
-                        } else if it.file_state == FileState::Changed {
-                            ui.add_sized([STATE_W, row_h], egui::Label::new(RichText::new("*").strong().color(ui.visuals().warn_fg_color))).on_hover_text(tr_plain("JobDock.FileChanged"));
-                        } else {
-                            ui.add_space(STATE_W);
-                        }
-                        // reload: only for files with a source
-                        let rl = ui.add_enabled(self.can_reload(idx), ImageButton::new("mdi-refresh").size(Vec2::splat(17.0)));
-                        if rl.on_hover_text(tr_plain("JobDock.Reload")).clicked() {
-                            reload = Some(it.id);
-                        }
-                        // reorder buttons
-                        for (up, icon, tip) in [(true, "mdi-arrow-up", "JobDock.MoveUp"), (false, "mdi-arrow-down", "JobDock.MoveDown")] {
-                            let m = ui.add_enabled(self.can_move(idx, up), ImageButton::new(icon).size(Vec2::splat(17.0)));
-                            if m.on_hover_text(tr_plain(tip)).clicked() {
-                                mv = Some((it.id, up));
+            if !items.is_empty() {
+                egui::ScrollArea::vertical().id_salt("job-files").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                    for (idx, it) in items.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.add_sized([TAG_W, row_h], egui::Label::new(RichText::new(it.tag()).small().weak()));
+                            let w = (ui.available_width() - STATE_W - 4.0 * 17.0 - 6.0 * 4.0).max(40.0);
+                            let r = ui.add_sized([w, row_h], egui::Button::selectable(selected == Some(it.id), (RichText::new(&it.name), egui::Atom::grow())).truncate());
+                            let tip = it.path.as_ref().map_or_else(|| it.name.clone(), |p| p.to_string_lossy().into_owned());
+                            if r.on_hover_text(tip).clicked() {
+                                c.select = Some(it.id);
                             }
-                        }
-                        let b = ui.add_enabled(can_remove, ImageButton::new("mdi-close").size(Vec2::splat(17.0)));
-                        #[cfg(test)]
-                        self.remove_rects.borrow_mut().push((it.id, b.rect));
-                        if b.on_hover_text(tr_plain("JobDock.Remove")).clicked() {
-                            remove = Some(it.id);
-                        }
-                    });
+                            // state: error mark (tooltip = text), dots while generating
+                            if let Some(p) = it.problem() {
+                                ui.add_sized([STATE_W, row_h], egui::Label::new(RichText::new("!").strong().color(ui.visuals().error_fg_color))).on_hover_text(p);
+                            } else if it.in_flight() {
+                                ui.add_sized([STATE_W, row_h], egui::Label::new("…"));
+                            } else if it.file_state == FileState::Changed {
+                                ui.add_sized([STATE_W, row_h], egui::Label::new(RichText::new("*").strong().color(ui.visuals().warn_fg_color))).on_hover_text(tr_plain("JobDock.FileChanged"));
+                            } else {
+                                ui.add_space(STATE_W);
+                            }
+                            // reload: only for files with a source
+                            let rl = ui.add_enabled(self.can_reload(idx), ImageButton::new("mdi-refresh").size(Vec2::splat(17.0)));
+                            if rl.on_hover_text(tr_plain("JobDock.Reload")).clicked() {
+                                c.reload = Some(it.id);
+                            }
+                            // reorder buttons
+                            for (up, icon, tip) in [(true, "mdi-arrow-up", "JobDock.MoveUp"), (false, "mdi-arrow-down", "JobDock.MoveDown")] {
+                                let m = ui.add_enabled(self.can_move(idx, up), ImageButton::new(icon).size(Vec2::splat(17.0)));
+                                if m.on_hover_text(tr_plain(tip)).clicked() {
+                                    c.mv = Some((it.id, up));
+                                }
+                            }
+                            let b = ui.add_enabled(can_remove, ImageButton::new("mdi-close").size(Vec2::splat(17.0)));
+                            #[cfg(test)]
+                            self.remove_rects.borrow_mut().push((it.id, b.rect));
+                            if b.on_hover_text(tr_plain("JobDock.Remove")).clicked() {
+                                c.remove = Some(it.id);
+                            }
+                        });
+                    }
+                });
+            }
+            // append: the icon of the menu entry, at the tag column under the rows
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let b = ui.add_enabled(can_append, ImageButton::new("mdi-folder-plus").size(Vec2::splat(17.0)));
+                #[cfg(test)]
+                self.append_rect.set(Some(b.rect));
+                if b.on_hover_text(tr_plain("MainForm.MnFileAppend.Text")).clicked() {
+                    c.append = true;
+                }
+                if items.is_empty() {
+                    ui.label(RichText::new(tr_plain("JobDock.NoFiles")).weak());
                 }
             });
         });
-        (select, remove, mv, reload)
+        c
     }
 }
 
@@ -1158,6 +1193,11 @@ impl JobDock {
     pub(crate) fn test_remove_rect(&self, idx: usize) -> egui::Rect {
         let id = self.items[idx].id;
         self.remove_rects.borrow().iter().find(|(i, _)| *i == id).map(|(_, r)| *r).expect("row not drawn")
+    }
+
+    /// Test access: screen rectangle of the append button in the last frame. Panics when it was not drawn.
+    pub(crate) fn test_append_rect(&self) -> egui::Rect {
+        self.append_rect.get().expect("append button not drawn")
     }
 
     /// Test access: id of the edited file. Returns None without files.
@@ -2022,13 +2062,13 @@ mod tests {
         let png = write_png("e2e", "photo.png");
         let mut h = Harness::new();
         // nothing loaded: the defaults editor
-        assert!(h.shows(&tr_plain("ParamsDock.NoSource")) && !h.shows(&tr_plain("JobDock.Files")));
+        assert!(h.shows(&tr_plain("ParamsDock.NoSource")) && h.shows(&tr_plain("JobDock.Files")) && h.shows(&tr_plain("JobDock.NoFiles")));
         h.job.add_svg(&svg, false, false);
         h.job.add_image(&png, true).unwrap();
         h.wait_idle();
         h.frame(vec![]);
         // the list: group title, both names with their tags, the PNG editor is up (last added)
-        assert!(h.shows(&tr_plain("JobDock.Files")));
+        assert!(h.shows(&tr_plain("JobDock.Files")) && !h.shows(&tr_plain("JobDock.NoFiles")));
         assert!(h.shows("plan.svg") && h.shows("photo.png"));
         assert!(h.shows(&tr_plain("JobDock.TagSvg")) && h.shows(&tr_plain("JobDock.TagImage")));
         assert!(h.shows(&tr_plain("ImageDock.GroupMap")) && !h.shows(&tr_plain("ParamsDock.Layer")));
@@ -2075,5 +2115,25 @@ mod tests {
         pump_until(&mut h, "image removed", |h| h.job.len() == 1);
         assert_eq!(h.all_lines(), ta);
         assert!(!h.shows("photo.png") && h.shows("plan.svg"));
+    }
+
+    #[test]
+    fn append_button_asks_for_a_file_with_and_without_files() {
+        let _g = settings_guard();
+        let svg = write_svg("add", "plan.svg", SVG_ONE);
+        let mut h = Harness::new();
+        // empty job: the list with its hint and the button
+        h.click_at(h.append_rect().center());
+        assert_eq!(h.actions, [JobAction::AppendFile]);
+        h.job.add_svg(&svg, false, false);
+        h.wait_idle();
+        h.frame(vec![]);
+        // under the row now; a click asks again and changes nothing in the job
+        let (rect, row) = (h.append_rect(), h.row_remove_rect(0));
+        assert!(rect.top() >= row.bottom(), "button below the rows");
+        h.click_at(rect.center());
+        assert_eq!(h.actions, [JobAction::AppendFile, JobAction::AppendFile]);
+        assert_eq!(h.job.len(), 1);
+        assert!(h.shows("plan.svg") && !h.shows(&tr_plain("JobDock.NoFiles")));
     }
 }

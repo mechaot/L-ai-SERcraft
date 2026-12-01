@@ -90,6 +90,7 @@
  "JobDock.Lines": "{0} Zeilen",
  "JobDock.MoveDown": "Diese Datei später im Auftrag ausführen (nach der nächsten Datei)",
  "JobDock.MoveUp": "Diese Datei früher im Auftrag ausführen (vor der vorherigen Datei)",
+ "JobDock.NoFiles": "Keine Datei geladen",
  "JobDock.Program": "(Programm)",
  "JobDock.Reload": "Diese Datei neu von der Platte laden (Einstellungen und Reihenfolge bleiben)",
  "JobDock.Remove": "Diese Datei aus dem Auftrag entfernen",

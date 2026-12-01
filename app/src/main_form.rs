@@ -315,6 +315,7 @@ impl MainForm {
             match a {
                 JobAction::OpenPresetEditor => self.overlays.push_back(Overlay::Material(PresetEditor::new(default_presets()))),
                 JobAction::OpenClassic { id } => self.open_classic_from_item(id),
+                JobAction::AppendFile => self.do_menu(&ctx, MenuAction::FileAppend),
             }
         }
 
