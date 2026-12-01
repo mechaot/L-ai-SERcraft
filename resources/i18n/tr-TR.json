@@ -7,7 +7,6 @@
  "ConnectLogForm.LblFilename.Text": "Dosya adı",
  "ConnectLogForm.LblProgress.Text": "ilerleme",
  "ConnectLogForm.TxtManualCommand.WaterMark": "Buraya Gcode yaz",
- "ConnectLogForm.UDLoopCounter.ToolTip": "Birden çok geçiş ayarlar",
  "CustomButtonForm.$this.Text": "Özel Düğmeler",
  "CustomButtonForm.BtnCancel.Text": "İptal",
  "CustomButtonForm.BtnCreate.Text": "Oluştur!",

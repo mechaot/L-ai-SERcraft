@@ -11,7 +11,6 @@
  "ConnectLogForm.LblProgress.Text": "進捗状況",
  "ConnectLogForm.TxtEmulator.Text": "エミュレート Grbl v1.1#",
  "ConnectLogForm.TxtManualCommand.WaterMark": "ここにgcodeを入力する",
- "ConnectLogForm.UDLoopCounter.ToolTip": "複数のパスを実行します",
  "CustomButtonForm.$this.Text": "カスタムボタン",
  "CustomButtonForm.BtnCancel.Text": "キャンセル",
  "CustomButtonForm.BtnCreate.Text": "作成!",

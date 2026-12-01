@@ -11,7 +11,6 @@
  "ConnectLogForm.LblProgress.Text": "Progreso",
  "ConnectLogForm.TxtEmulator.Text": "Grbl v1.1# Emulado",
  "ConnectLogForm.TxtManualCommand.WaterMark": "escribe GCode aquí",
- "ConnectLogForm.UDLoopCounter.ToolTip": "Realizar múltiples pasadas",
  "CustomButtonForm.$this.Text": "Botón personalizado",
  "CustomButtonForm.BtnCancel.Text": "Cancelar",
  "CustomButtonForm.BtnCreate.Text": "Crear!",

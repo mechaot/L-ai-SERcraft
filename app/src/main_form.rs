@@ -523,7 +523,6 @@ impl MainForm {
                     self.connect.on_file_loaded(&filename);
                     self.status.on_file_loaded(&self.state.core);
                 }
-                CoreEvent::LoopCountChanged(d) => self.connect.on_loop_count_changed(d),
                 CoreEvent::JogStateChanged(j) => self.jog.home_visible = !j,
                 _ => {}
             }

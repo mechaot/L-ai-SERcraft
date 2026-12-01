@@ -11,7 +11,6 @@
  "ConnectLogForm.LblProgress.Text": "已工作時間",
  "ConnectLogForm.TxtEmulator.Text": "模擬器 Grbl v1.1版本#",
  "ConnectLogForm.TxtManualCommand.WaterMark": "輸入Gcode代碼",
- "ConnectLogForm.UDLoopCounter.ToolTip": "重復次數",
  "CustomButtonForm.$this.Text": "自定義按鈕",
  "CustomButtonForm.BtnCancel.Text": "取消",
  "CustomButtonForm.BtnCreate.Text": "創建!",

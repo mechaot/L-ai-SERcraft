@@ -9,12 +9,11 @@ use lasergrbl_core::com::{list_serial_ports, ComConfig, WrapperType};
 use lasergrbl_core::GrblCore;
 use lg_base::settings;
 use lg_base::tools::utils::{time_span_to_string, TimePrecision};
-use lg_dotnet::{decimal_to_f64, f64_to_decimal, Decimal};
 use lg_gcode::GrblCommand;
 
 use super::command_log::CommandLog;
 use crate::ui::widgets::progress::Bar;
-use crate::ui::widgets::{flat_combo, DoubleProgressBar, GrblTextBox, ImageButton, NumericUpDown, TextInput};
+use crate::ui::widgets::{flat_combo, DoubleProgressBar, GrblTextBox, ImageButton, TextInput};
 use crate::ui::{tr, tr_plain, Theme};
 
 /// `baudRates`.
@@ -62,8 +61,6 @@ pub struct ConnectLogForm {
     loaded_file_name: Option<String>,
     /// `TbFileName.Text`.
     file_name_text: String,
-    /// `UDLoopCounter.Value`.
-    loop_value: f64,
     manual: GrblTextBox,
     log: CommandLog,
     pb: DoubleProgressBar,
@@ -97,7 +94,6 @@ impl ConnectLogForm {
             address,
             loaded_file_name: None,
             file_name_text: String::new(),
-            loop_value: 1.0,
             manual: GrblTextBox::new(),
             log: CommandLog::new(),
             pb: DoubleProgressBar::default(),
@@ -127,13 +123,6 @@ impl ConnectLogForm {
     pub fn on_file_loaded(&mut self, filename: &str) {
         self.loaded_file_name = Some(filename.to_owned());
         self.file_name_text = std::path::Path::new(filename).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    }
-
-    /// `OnLoopCountChanged`.
-    ///
-    /// `current`: new loop count from the core.
-    pub fn on_loop_count_changed(&mut self, current: Decimal) {
-        self.loop_value = decimal_to_f64(current);
     }
 
     /// `ConfigFromDiscovery`: set the address and request a connect when idle.
@@ -304,10 +293,12 @@ impl ConnectLogForm {
 
         // GBFile: filename row and progress row
         panel(ui, |ui| {
+            let mut name_right = None;
             ui.horizontal(|ui| {
                 ui.label(tr("ConnectLogForm.LblFilename.Text"));
                 let mut name = self.file_name_text.clone();
                 let r = ui.add(TextInput::new(&mut name).read_only(true).width(120.0));
+                name_right = Some(r.rect.right());
                 if let Some(full) = &self.loaded_file_name {
                     r.on_hover_text(full.clone());
                 }
@@ -317,13 +308,12 @@ impl ConnectLogForm {
             });
             ui.horizontal(|ui| {
                 ui.label(tr("ConnectLogForm.LblProgress.Text"));
-                self.pb.show(ui);
-                let before = self.loop_value;
-                let r = ui.add(NumericUpDown::new(&mut self.loop_value).range(1.0, 99.0).width(48.0));
-                r.on_hover_text(tr("ConnectLogForm.UDLoopCounter.ToolTip"));
-                if (self.loop_value - before).abs() > f64::EPSILON {
-                    core.set_loop_count(f64_to_decimal(self.loop_value));
+                // no UDLoopCounter: passes are set per layer in the Parameters dock, the core loop count stays 1.
+                // The bar ends under the file name box, so run/stop lines up with the folder button (any label width).
+                if let Some(right) = name_right {
+                    self.pb.base.size.x = (right - ui.cursor().min.x).max(60.0);
                 }
+                self.pb.show(ui);
                 if core.can_abort_program() {
                     if ui.add(ImageButton::new("mdi-stop-circle").size(Vec2::splat(20.0))).on_hover_text(tr("ConnectLogForm.BtnAbortProgram.ToolTip")).clicked() {
                         actions.push(ConnectLogAction::Abort);

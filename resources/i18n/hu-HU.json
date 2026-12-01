@@ -11,7 +11,6 @@
  "ConnectLogForm.LblProgress.Text": "Folyamat",
  "ConnectLogForm.TxtEmulator.Text": "Emulated Grbl v1.1#",
  "ConnectLogForm.TxtManualCommand.WaterMark": "Írjon ide GCode parancsot",
- "ConnectLogForm.UDLoopCounter.ToolTip": "Műveletek száma",
  "CustomButtonForm.$this.Text": "Egyéni Gomb",
  "CustomButtonForm.BtnCancel.Text": "Mégsem",
  "CustomButtonForm.BtnCreate.Text": "Léterhoz!",

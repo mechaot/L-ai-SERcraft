@@ -944,7 +944,7 @@ Vendored libraries are not listed (see PLAN.md §6).
 | `method CBProtocol_SelectedIndexChanged` | DONE | app/src/forms/main/connect_log.rs |
 | `method TxtHostName_TextChanged` | DONE | app/src/forms/main/connect_log.rs |
 | `method ITcpPort_CurrentValueChanged` | DONE | app/src/forms/main/connect_log.rs |
-| `method UDLoopCounter_ValueChanged` | DONE | app/src/forms/main/connect_log.rs |
+| `method UDLoopCounter_ValueChanged` | N/A | removed on purpose: passes are set per layer in the Parameters dock (core `LoopCount` kept, stays 1) |
 | `method OnColorChange` | DONE | app/src/forms/main/connect_log.rs |
 | `method TxtManualCommand_Enter` | DONE | app/src/forms/main/connect_log.rs |
 | `method TxtManualCommand_Leave` | DONE | app/src/forms/main/connect_log.rs |

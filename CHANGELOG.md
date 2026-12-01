@@ -9,6 +9,10 @@ newest first.
 
 - While a job runs (also paused) the computer stays awake: no screen saver, screen blanking, standby or hibernation, like a video player. Linux: XDG desktop portal (else `org.freedesktop.ScreenSaver`) plus a logind sleep lock; Windows: `SetThreadExecutionState`; macOS: IOKit power assertions. Released when the job ends or the app closes.
 
+### Removed
+
+- The pass counter next to the job progress bar (Connection panel, "Perform multiple passes"; repeated the whole program). Passes are set per layer in the Parameters dock. The progress bar now ends under the file name box, so the run/stop button lines up with the folder button.
+
 ## 1.8.0 - 2026-12-01
 
 ### Added

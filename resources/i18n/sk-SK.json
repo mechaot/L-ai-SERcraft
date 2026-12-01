@@ -9,7 +9,6 @@
  "ConnectLogForm.LblFilename.Text": "Soubor",
  "ConnectLogForm.LblProgress.Text": "Průběh",
  "ConnectLogForm.TxtEmulator.Text": "Emulované Grbl v1.1#",
- "ConnectLogForm.UDLoopCounter.ToolTip": "Počet průchodů (opakování)",
  "CustomButtonForm.$this.Text": "Vlastné tlačítko",
  "CustomButtonForm.BtnCancel.Text": "Storno",
  "CustomButtonForm.BtnCreate.Text": "Vytvořit!",
