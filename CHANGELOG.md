@@ -7,6 +7,7 @@ newest first.
 
 ### Added
 
+- Raster image profiles: save every value of an image except position and size (range, gamma, direction, lines per mm, speed, laser mode, S-MIN / S-MAX in % of max S) under a name and load it into any image. Each job start (Run, or start from the beginning) records the values of its raster images; the last 10 job starts can be loaded again from *Load from a recent job…*. The preset list has tabs for vector layers, raster profiles and recent raster jobs. Stored in `LayerPresets.json`.
 - While a job runs (also paused) the computer stays awake: no screen saver, screen blanking, standby or hibernation, like a video player. Linux: XDG desktop portal (else `org.freedesktop.ScreenSaver`) plus a logind sleep lock; Windows: `SetThreadExecutionState`; macOS: IOKit power assertions. Released when the job ends or the app closes.
 
 ### Removed

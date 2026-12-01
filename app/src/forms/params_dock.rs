@@ -728,6 +728,11 @@ impl ParamsDock {
         Some(SvgView { hidden, highlight })
     }
 
+    /// Returns the shared preset database of this editor.
+    pub fn presets_db(&self) -> SharedPresetDb {
+        self.presets_db.clone()
+    }
+
     /// Rebuild the dropdown list from the preset database (after the editor closed).
     pub fn refresh_presets(&mut self) {
         self.presets = self.presets_db.lock().unwrap_or_else(|e| e.into_inner()).presets().to_vec();

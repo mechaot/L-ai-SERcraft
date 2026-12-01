@@ -1027,12 +1027,16 @@ impl MainForm {
     fn execute_run(&mut self, next: AfterSafety) {
         let core = self.state.core.clone();
         match next {
-            AfterSafety::Run => {
-                if let RunDecision::AskResume(info) = core.run_program() {
-                    self.overlays.push_back(Overlay::Resume(ResumeJobForm::open(info)));
-                }
+            AfterSafety::Run => match core.run_program() {
+                RunDecision::AskResume(info) => self.overlays.push_back(Overlay::Resume(ResumeJobForm::open(info))),
+                // a fresh job: remember the raster values of its images
+                RunDecision::Started => self.job.record_raster_history(),
+                RunDecision::NotAllowed => {}
+            },
+            AfterSafety::ResumeFromStart { homing } => {
+                core.run_program_from_start_user(homing);
+                self.job.record_raster_history();
             }
-            AfterSafety::ResumeFromStart { homing } => core.run_program_from_start_user(homing),
             AfterSafety::Continue { position, homing, setwco } => {
                 if let Err(e) = core.continue_program(position, homing, setwco) {
                     lg_base::logger::log_exception("ResumeProgram", &e);

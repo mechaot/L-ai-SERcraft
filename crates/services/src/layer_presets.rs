@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Andreas Pösch
 
-//! Named layer presets: all per-layer values of the "Parameters" dock (except `enabled`).
+//! Named layer presets: all per-layer values of the "Parameters" dock (except `enabled`). The same database
+//! holds the raster image profiles and the raster job history ([`crate::raster_presets`]).
 //!
 //! Not part of the C# app (intentional deviation): replaces the old material database
 //! (`PSHelper/MaterialDB.cs`). Stored as JSON in `<config dir>/L-ai-SERcraft/LayerPresets.json`.
@@ -10,6 +11,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+use crate::raster_presets::{self, RasterHistoryEntry, RasterPreset, RasterSettings};
 
 /// File name inside the data dir.
 pub const FILE_NAME: &str = "LayerPresets.json";
@@ -74,7 +77,7 @@ pub struct LayerPreset {
 /// Power base for a max PWM value.
 ///
 /// `max_pwm`: firmware $30. Returns `max_pwm`, or 1000 when not positive.
-fn base_of(max_pwm: i32) -> i32 {
+pub(crate) fn base_of(max_pwm: i32) -> i32 {
     if max_pwm > 0 { max_pwm } else { DEFAULT_BASE }
 }
 
@@ -101,11 +104,16 @@ impl LayerPreset {
     }
 }
 
-/// On-disk layout.
+/// On-disk layout. The raster lists are left out while empty (files without raster data stay as they were).
 #[derive(Serialize, Deserialize)]
 struct FileData {
     version: u32,
     presets: Vec<LayerPreset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    raster_presets: Vec<RasterPreset>,
+    /// Newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    raster_history: Vec<RasterHistoryEntry>,
 }
 
 /// Case-insensitive name order, ties by plain compare.
@@ -117,24 +125,41 @@ fn name_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// Sort by name and drop duplicates (case-insensitive, later entry wins).
 ///
-/// `v`: presets. Returns the cleaned list.
-fn normalize(v: Vec<LayerPreset>) -> Vec<LayerPreset> {
-    let mut out: Vec<LayerPreset> = Vec::new();
+/// `v`: entries. `name`: name of an entry. Returns the cleaned list.
+fn normalize<T>(v: Vec<T>, name: impl Fn(&T) -> &str) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
     for p in v {
         // later entry replaces the earlier one
-        match out.iter().position(|o| o.name.trim().to_lowercase() == p.name.trim().to_lowercase()) {
+        match out.iter().position(|o| name(o).trim().to_lowercase() == name(&p).trim().to_lowercase()) {
             Some(i) => out[i] = p,
             None => out.push(p),
         }
     }
-    out.sort_by(|a, b| name_cmp(&a.name, &b.name));
+    out.sort_by(|a, b| name_cmp(name(a), name(b)));
     out
 }
 
-/// Preset database.
+/// Check and trim a preset name.
+///
+/// `name`: name as typed. Returns the trimmed name, or Err when it is empty or too long.
+fn clean_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("Preset name is empty.".to_owned());
+    }
+    if n.chars().count() > MAX_NAME {
+        return Err(format!("Preset name is longer than {MAX_NAME} characters."));
+    }
+    Ok(n.to_owned())
+}
+
+/// Preset database: layer presets, raster profiles and the raster job history.
 #[derive(Debug, Clone, Default)]
 pub struct PresetDb {
     presets: Vec<LayerPreset>,
+    raster: Vec<RasterPreset>,
+    /// Newest first.
+    history: Vec<RasterHistoryEntry>,
     file: Option<PathBuf>,
 }
 
@@ -156,12 +181,16 @@ impl PresetDb {
     /// (parent dir too), a broken file is moved to `<name>.bak` and also gives the example, written
     /// to a fresh file. A readable file is never rewritten. A failed write only logs a warning.
     pub fn load_from(path: &Path) -> Self {
-        let presets = if !path.exists() {
-            vec![LayerPreset::example()]
+        let (presets, raster, history) = if !path.exists() {
+            (vec![LayerPreset::example()], Vec::new(), Vec::new())
         } else {
             let parsed = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<FileData>(&t).map_err(|e| e.to_string()));
             match parsed {
-                Ok(d) => normalize(d.presets),
+                Ok(d) => {
+                    let mut history = d.raster_history;
+                    raster_presets::trim_history(&mut history);
+                    (normalize(d.presets, |p| &p.name), normalize(d.raster_presets, |p| &p.name), history)
+                }
                 Err(e) => {
                     // keep the broken file for the user
                     log::warn!("layer presets {} unusable ({e}), using example", path.display());
@@ -170,11 +199,11 @@ impl PresetDb {
                     if let Err(e) = std::fs::rename(path, PathBuf::from(bak)) {
                         log::warn!("layer presets backup failed: {e}");
                     }
-                    vec![LayerPreset::example()]
+                    (vec![LayerPreset::example()], Vec::new(), Vec::new())
                 }
             }
         };
-        let db = Self { presets, file: Some(path.to_path_buf()) };
+        let db = Self { presets, raster, history, file: Some(path.to_path_buf()) };
         // no usable file left on disk (first start, or broken one moved away): write the example
         if !path.exists()
             && let Err(e) = db.save()
@@ -188,7 +217,7 @@ impl PresetDb {
     ///
     /// `presets`: start content. Returns the DB; `save` does nothing.
     pub fn in_memory(presets: Vec<LayerPreset>) -> Self {
-        Self { presets: normalize(presets), file: None }
+        Self { presets: normalize(presets, |p| &p.name), raster: Vec::new(), history: Vec::new(), file: None }
     }
 
     /// Backing file. Returns None for an in-memory DB.
@@ -214,13 +243,7 @@ impl PresetDb {
     /// `p`: preset; name is trimmed, values are clamped. Returns Err for an empty or too long name
     /// or a failed save.
     pub fn upsert(&mut self, mut p: LayerPreset) -> Result<(), String> {
-        p.name = p.name.trim().to_owned();
-        if p.name.is_empty() {
-            return Err("Preset name is empty.".to_owned());
-        }
-        if p.name.chars().count() > MAX_NAME {
-            return Err(format!("Preset name is longer than {MAX_NAME} characters."));
-        }
+        p.name = clean_name(&p.name)?;
         // clamp to valid ranges
         p.passes = p.passes.clamp(1, 100);
         p.speed = p.speed.max(1);
@@ -251,6 +274,65 @@ impl PresetDb {
         self.save().map(|_| true)
     }
 
+    /// All raster profiles. Returns the list sorted by name (case-insensitive).
+    pub fn raster_presets(&self) -> &[RasterPreset] {
+        &self.raster
+    }
+
+    /// Look up a raster profile.
+    ///
+    /// `name`: name, matched trimmed and case-insensitive. Returns the profile or None.
+    pub fn find_raster(&self, name: &str) -> Option<&RasterPreset> {
+        let n = name.trim().to_lowercase();
+        self.raster.iter().find(|p| p.name.trim().to_lowercase() == n)
+    }
+
+    /// Add a raster profile or silently replace the one with the same name.
+    ///
+    /// `p`: profile; name is trimmed, values are sanitized. Returns Err for an empty or too long name or a
+    /// failed save.
+    pub fn upsert_raster(&mut self, mut p: RasterPreset) -> Result<(), String> {
+        p.name = clean_name(&p.name)?;
+        p.settings = p.settings.sanitized();
+        let key = p.name.to_lowercase();
+        match self.raster.iter().position(|o| o.name.trim().to_lowercase() == key) {
+            Some(i) => self.raster[i] = p,
+            None => self.raster.push(p),
+        }
+        self.raster.sort_by(|a, b| name_cmp(&a.name, &b.name));
+        self.save()
+    }
+
+    /// Remove a raster profile.
+    ///
+    /// `name`: name, trimmed and case-insensitive. Returns Ok(true) when one was removed (and saved), Ok(false)
+    /// when none matched, Err on a failed save.
+    pub fn delete_raster(&mut self, name: &str) -> Result<bool, String> {
+        let n = name.trim().to_lowercase();
+        let before = self.raster.len();
+        self.raster.retain(|p| p.name.trim().to_lowercase() != n);
+        if self.raster.len() == before {
+            return Ok(false);
+        }
+        self.save().map(|_| true)
+    }
+
+    /// Raster values of the last job starts. Returns the entries, newest first.
+    pub fn raster_history(&self) -> &[RasterHistoryEntry] {
+        &self.history
+    }
+
+    /// Record the raster images of a job start (keeps the last [`raster_presets::HISTORY_JOBS`] starts) and save.
+    ///
+    /// `images`: file name and values per raster image, in job order. `now`: start time, unix seconds.
+    /// Returns the job number (None without images: nothing changed, nothing written), Err on a failed save.
+    pub fn record_raster_job(&mut self, images: Vec<(String, RasterSettings)>, now: u64) -> Result<Option<u64>, String> {
+        match raster_presets::push_job(&mut self.history, images, now) {
+            Some(job) => self.save().map(|_| Some(job)),
+            None => Ok(None),
+        }
+    }
+
     /// Write the file (temp file, then rename). Returns Ok(()) also for an in-memory DB.
     pub fn save(&self) -> Result<(), String> {
         let Some(file) = &self.file else { return Ok(()) };
@@ -258,7 +340,8 @@ impl PresetDb {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let text = serde_json::to_string_pretty(&FileData { version: 1, presets: self.presets.clone() }).map_err(|e| e.to_string())?;
+        let data = FileData { version: 1, presets: self.presets.clone(), raster_presets: self.raster.clone(), raster_history: self.history.clone() };
+        let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
         let mut tmp = file.as_os_str().to_owned();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
@@ -401,10 +484,66 @@ mod tests {
     fn load_dedups_case_insensitive_last_wins() {
         let d = tmp("dedup");
         let f = d.join(FILE_NAME);
-        let data = FileData { version: 1, presets: vec![preset("Foo", 1), preset("foo", 2)] };
+        let data = FileData { version: 1, presets: vec![preset("Foo", 1), preset("foo", 2)], raster_presets: Vec::new(), raster_history: Vec::new() };
         std::fs::write(&f, serde_json::to_string(&data).unwrap()).unwrap();
         let db = PresetDb::load_from(&f);
         assert_eq!((db.presets().len(), db.presets()[0].speed), (1, 2));
+    }
+
+    fn raster(name: &str, start: u8) -> RasterPreset {
+        RasterPreset { name: name.into(), settings: RasterSettings { start, stop: 200, gamma: 1.8, quality: 8.0, direction: "Vertical".into(), speed: 1500, min_power_pct: 5.0, max_power_pct: 60.0, laser_on: "M4".into() } }
+    }
+
+    #[test]
+    fn raster_profiles_roundtrip_and_delete() {
+        let f = tmp("raster").join(FILE_NAME);
+        let mut db = PresetDb::load_from(&f);
+        db.upsert_raster(raster("Slate", 10)).unwrap();
+        db.upsert_raster(raster("birch", 20)).unwrap();
+        // same name other case replaces, values sanitized
+        let mut p = raster(" SLATE ", 30);
+        p.settings.gamma = 99.0;
+        db.upsert_raster(p).unwrap();
+        assert!(db.upsert_raster(raster("  ", 1)).is_err());
+        let db2 = PresetDb::load_from(&f);
+        let names: Vec<&str> = db2.raster_presets().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["birch", "SLATE"]);
+        let slate = db2.find_raster("slate").unwrap();
+        assert_eq!((slate.settings.start, slate.settings.gamma, slate.settings.direction.as_str()), (30, 10.0, "Vertical"));
+        // layer presets untouched
+        assert_eq!(db2.presets(), [LayerPreset::example()]);
+        let mut db3 = db2;
+        assert!(db3.delete_raster("Birch").unwrap());
+        assert!(!db3.delete_raster("birch").unwrap());
+        assert_eq!(PresetDb::load_from(&f).raster_presets().len(), 1);
+    }
+
+    #[test]
+    fn raster_history_persists_and_rotates() {
+        let f = tmp("history").join(FILE_NAME);
+        let mut db = PresetDb::load_from(&f);
+        assert_eq!(db.record_raster_job(vec![], 1).unwrap(), None);
+        for j in 1..=12u8 {
+            let r = raster("x", j).settings;
+            assert_eq!(db.record_raster_job(vec![(format!("{j}.png"), r)], u64::from(j)).unwrap(), Some(u64::from(j)));
+        }
+        let h = PresetDb::load_from(&f).raster_history().to_vec();
+        assert_eq!(h.len(), raster_presets::HISTORY_JOBS);
+        assert_eq!((h[0].file.as_str(), h[0].job, h[9].file.as_str()), ("12.png", 12, "3.png"));
+    }
+
+    #[test]
+    fn file_without_raster_data_loads_and_saves_without_it() {
+        let f = tmp("noraster").join(FILE_NAME);
+        std::fs::write(&f, r#"{"version":1,"presets":[{"name":"x","passes":1,"speed":100,"power_pct":10.0,"laser_on":"M3"}]}"#).unwrap();
+        let mut db = PresetDb::load_from(&f);
+        assert!(db.raster_presets().is_empty() && db.raster_history().is_empty());
+        // empty raster lists are not written
+        db.upsert(preset("y", 5)).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(!text.contains("raster"), "{text}");
+        db.upsert_raster(raster("r", 1)).unwrap();
+        assert!(std::fs::read_to_string(&f).unwrap().contains("raster_presets"));
     }
 
     #[test]

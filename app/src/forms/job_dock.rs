@@ -35,7 +35,7 @@ const STATE_W: f32 = 14.0;
 /// What the dock asks the main window to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobAction {
-    /// Open the layer preset list editor.
+    /// Open the preset editor (layer presets, raster profiles, recent raster jobs).
     OpenPresetEditor,
     /// Open the image of item `id` in the classic raster import dialog (see [`JobDock::begin_classic`]).
     OpenClassic { id: u64 },
@@ -380,7 +380,7 @@ impl JobDock {
     /// replaced (not before the image was read: an unreadable image changes nothing).
     /// Returns the item id (selected), or the read / decode error text.
     pub fn add_image(&mut self, path: &Path, append: bool) -> Result<u64, String> {
-        let mut dock = ImageDock::new();
+        let mut dock = ImageDock::with_presets(self.defaults.presets_db());
         dock.load_image(path)?;
         if append {
             self.sync_before_add();
@@ -924,14 +924,40 @@ impl JobDock {
         Some(LayerView { revision: self.revision, highlight, hidden })
     }
 
-    /// Rebuild the preset dropdowns (after the preset editor closed).
+    /// Rebuild the preset dropdowns (after the preset editor closed, after a job start).
     pub fn refresh_presets(&mut self) {
         self.defaults.refresh_presets();
         for it in &mut self.items {
-            if let JobKind::Svg(d) = &mut it.kind {
-                d.refresh_presets();
+            match &mut it.kind {
+                JobKind::Svg(d) => d.refresh_presets(),
+                JobKind::Image(d) => d.refresh_presets(),
+                JobKind::Static => {}
             }
         }
+    }
+
+    /// Record the values of every raster image of the job in the raster history of the preset database (call at
+    /// a job start). The history keeps the last 10 job starts.
+    ///
+    /// Does nothing when the job has no raster image. A failed save is logged.
+    pub fn record_raster_history(&mut self) {
+        let images: Vec<_> = self
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                JobKind::Image(d) => d.job_record(),
+                _ => None,
+            })
+            .collect();
+        if images.is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let res = self.defaults.presets_db().lock().unwrap_or_else(|e| e.into_inner()).record_raster_job(images, now);
+        if let Err(e) = res {
+            log::warn!("raster job history not saved: {e}");
+        }
+        self.refresh_presets();
     }
 
     /// The SVG editor the dev hooks act on: the selected SVG, else the first one.
@@ -1039,6 +1065,7 @@ impl JobDock {
                 for a in d.show(ui) {
                     match a {
                         ImageDockAction::OpenClassic => actions.push(JobAction::OpenClassic { id }),
+                        ImageDockAction::OpenPresetEditor => actions.push(JobAction::OpenPresetEditor),
                     }
                 }
             }

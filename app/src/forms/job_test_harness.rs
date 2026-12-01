@@ -19,7 +19,7 @@ use crate::forms::job_dock::{JobAction, JobDock};
 use crate::forms::params_dock::ParamsDock;
 
 /// Collect text shapes recursively. `s`: shape. `out`: sink of (text, screen rect).
-fn collect(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+pub(crate) fn collect(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
     match s {
         egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()))),
         egui::Shape::Vec(v) => v.iter().for_each(|c| collect(c, out)),

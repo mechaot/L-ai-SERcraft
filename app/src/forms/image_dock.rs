@@ -14,14 +14,17 @@ use image::RgbaImage;
 use lg_dotnet::{decimal_to_f64, f64_to_decimal, fmt_double_custom, fmt_float_custom, Decimal};
 use lg_gcode::{Direction, Firmware, PowerMap};
 use lg_services::raster_dock::{self, RasterParams};
+use lg_services::raster_presets::{RasterHistoryEntry, RasterPreset, RasterSettings};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::forms::form_util::*;
+use crate::forms::material::{default_presets, SharedPresetDb};
 use crate::forms::raster::{get_enum, translate_enum, SettingEnum};
 use crate::ui::dialog::{MessageBox, MessageBoxHost, MessageBoxIcon};
 use crate::ui::widgets::{enum_combo, flat_combo, grbl_group_box_wide, BrightnessHistogram, DecimalInputRanged, ImageButton, PowerScale};
+use crate::ui::widgets::combo::enum_item_text;
 use crate::ui::{tr, tr_fmt, tr_plain};
 
 /// i18n prefix of the classic raster size / laser form (captions and tooltips are reused).
@@ -38,6 +41,9 @@ const MAP_START_KEY: &str = "ImageDock.MapStart";
 const MAP_STOP_KEY: &str = "ImageDock.MapStop";
 const MAP_GAMMA_KEY: &str = "ImageDock.MapGamma";
 
+/// Setting that stores the last selected raster profile name.
+const PROFILE_KEY: &str = "ImageDock.Profile";
+
 /// Most files kept in the per-file store.
 const MAX_SETS: usize = 50;
 
@@ -52,6 +58,8 @@ enum Msg {
 pub enum ImageDockAction {
     /// Hand the image to the classic raster import dialog (the coordinator cuts its block out first).
     OpenClassic,
+    /// Open the preset editor (raster profiles, recent jobs).
+    OpenPresetEditor,
 }
 
 /// Editable values of the dock (all stored per file).
@@ -79,6 +87,9 @@ struct ImageUi {
     max_power: i32,
     /// Index into [`LASER_OPTIONS`].
     laser_on: usize,
+    /// Name of the selected raster profile (None = none).
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 impl ImageUi {
@@ -266,6 +277,7 @@ fn settings_values(limits: &Limits, max_quality: f64, img_w: u32, img_h: u32) ->
         min_power: get("GrayScaleConversion.Gcode.LaserOptions.PowerMin", 0),
         max_power: get("GrayScaleConversion.Gcode.LaserOptions.PowerMax", limits.max_pwm),
         laser_on: if laser_on == "M3" || !limits.laser_mode { 0 } else { 1 },
+        profile: get::<Option<String>>(PROFILE_KEY, None),
     }
     .sanitized(max_quality, &raster_directions())
 }
@@ -307,13 +319,30 @@ pub struct ImageDock {
     inflight: Option<u64>,
     last_error: Option<String>,
     msgs: MessageBoxHost<Msg>,
+    /// Shared preset database (raster profiles and the job history).
+    presets_db: SharedPresetDb,
+    /// Snapshot of the raster profiles, sorted by name.
+    profiles: Vec<RasterPreset>,
+    /// Snapshot of the raster job history, newest first.
+    history: Vec<RasterHistoryEntry>,
+    /// Edit buffer of the profile name field.
+    profile_name: String,
+    /// Last profile save error, shown in the profile group.
+    profile_error: Option<String>,
 }
 
 impl ImageDock {
-    /// Build the dock with values from the settings.
+    /// Build the dock on the process wide preset database.
     ///
     /// Returns the dock without a source.
     pub fn new() -> Self {
+        Self::with_presets(default_presets())
+    }
+
+    /// Build the dock with values from the settings.
+    ///
+    /// `db`: preset database (raster profiles, job history). Returns the dock without a source.
+    pub fn with_presets(db: SharedPresetDb) -> Self {
         let limits = Limits::from_config();
         let mut d = ImageDock {
             limits,
@@ -330,9 +359,16 @@ impl ImageDock {
             inflight: None,
             last_error: None,
             msgs: MessageBoxHost::default(),
+            presets_db: db,
+            profiles: Vec::new(),
+            history: Vec::new(),
+            profile_name: String::new(),
+            profile_error: None,
         };
         d.refresh_settings();
         d.v = settings_values(&d.limits, d.max_quality, 1, 1);
+        d.refresh_presets();
+        d.profile_name = d.v.profile.clone().unwrap_or_default();
         d
     }
 
@@ -364,6 +400,7 @@ impl ImageDock {
         // stored values of this file win over the last used ones
         let stored = load_sets().into_iter().find(|s| s.path == path_s).map(|s| s.values.sanitized(self.max_quality, &self.line_dirs));
         self.v = stored.unwrap_or_else(|| settings_values(&self.limits, self.max_quality, img_w, img_h));
+        self.profile_name = self.v.profile.clone().unwrap_or_default();
         self.source = Some(ImageSource { path: path_s, gray: Arc::new(gray), hist: Box::new(hist), img_w, img_h });
         self.dirty = true;
         self.last_error = None;
@@ -521,12 +558,138 @@ impl ImageDock {
         set(MAP_START_KEY, i32::from(v.start));
         set(MAP_STOP_KEY, i32::from(v.stop));
         set(MAP_GAMMA_KEY, v.gamma);
-        // per-file store
+        set(PROFILE_KEY, v.profile.clone());
+        self.store_file_set();
+    }
+
+    /// Write the values into the per-file store (nothing without an image).
+    fn store_file_set(&self) {
         if let Some(src) = &self.source {
             let mut sets = load_sets();
-            merge_set(&mut sets, StoredSet { path: src.path.clone(), saved_unix_secs: now_secs(), values: v.clone() });
-            set(SETS_KEY, sets);
+            merge_set(&mut sets, StoredSet { path: src.path.clone(), saved_unix_secs: now_secs(), values: self.v.clone() });
+            lg_base::settings::set(SETS_KEY, sets);
         }
+    }
+
+    // ------------------------------------------------------------------ raster profiles
+
+    /// Re-read the raster profiles and the job history from the database (editor closed, job started).
+    pub fn refresh_presets(&mut self) {
+        let g = self.presets_db.lock().unwrap_or_else(|e| e.into_inner());
+        self.profiles = g.raster_presets().to_vec();
+        self.history = g.raster_history().to_vec();
+    }
+
+    /// Profile values of the current settings: everything but position and size, power in % of max S.
+    fn raster_settings(&self) -> RasterSettings {
+        let v = &self.v;
+        RasterSettings {
+            start: v.start,
+            stop: v.stop,
+            gamma: v.gamma,
+            quality: v.quality,
+            direction: v.direction.clone(),
+            speed: v.mark_speed,
+            min_power_pct: RasterSettings::pct_from_s(v.min_power, self.limits.max_pwm),
+            max_power_pct: RasterSettings::pct_from_s(v.max_power, self.limits.max_pwm),
+            laser_on: LASER_OPTIONS[v.laser_on.min(LASER_OPTIONS.len() - 1)].1.to_owned(),
+        }
+    }
+
+    /// The current values with profile values put in; position, size and the profile selection stay.
+    ///
+    /// `s`: profile values. Returns the new values: power scaled to this machine's max S (S-MAX at least 1,
+    /// S-MIN below S-MAX), lines per mm capped at the quality limit, an unknown direction becomes Horizontal.
+    fn values_with(&self, s: &RasterSettings) -> ImageUi {
+        let s = s.clone().sanitized();
+        let mut v = self.v.clone();
+        (v.start, v.stop, v.gamma) = (s.start, s.stop, sanitize_gamma(s.gamma));
+        v.quality = round3(s.quality.clamp(0.1, self.max_quality));
+        v.direction = dir_from_name(&s.direction).name().to_owned();
+        v.mark_speed = s.speed.max(1);
+        v.max_power = RasterSettings::s_from_pct(s.max_power_pct, self.limits.max_pwm).max(1);
+        v.min_power = RasterSettings::s_from_pct(s.min_power_pct, self.limits.max_pwm).clamp(0, v.max_power - 1);
+        v.laser_on = LASER_OPTIONS.iter().position(|o| o.1 == s.laser_on).unwrap_or(0);
+        v
+    }
+
+    /// Put profile values in, warn on M4 without laser mode, regenerate.
+    ///
+    /// `s`: values. `profile`: name of the profile they come from (None: a recent job).
+    fn apply_values(&mut self, s: &RasterSettings, profile: Option<String>) {
+        let laser_before = self.v.laser_on;
+        self.v = self.values_with(s);
+        self.v.profile = profile;
+        if self.v.laser_on != laser_before {
+            self.on_laser_mode_changed();
+        }
+        self.mark_dirty();
+    }
+
+    /// Index into `profiles` of the selected profile. Returns None when none is selected or it vanished.
+    fn profile_index(&self) -> Option<usize> {
+        let n = self.v.profile.as_ref()?;
+        self.profiles.iter().position(|p| p.name.eq_ignore_ascii_case(n))
+    }
+
+    /// Load profile `i` and select it.
+    ///
+    /// `i`: index into `profiles`.
+    fn select_profile(&mut self, i: usize) {
+        let Some(p) = self.profiles.get(i).cloned() else { return };
+        lg_base::settings::set(PROFILE_KEY, Some(p.name.clone()));
+        self.profile_name = p.name.clone();
+        self.apply_values(&p.settings, Some(p.name));
+    }
+
+    /// Drop the profile selection (dropdown "(none)"); the values stay, no regeneration.
+    fn deselect_profile(&mut self) {
+        self.v.profile = None;
+        lg_base::settings::delete(PROFILE_KEY);
+        self.store_file_set();
+    }
+
+    /// Load the values of history entry `i` (no profile selected afterwards).
+    ///
+    /// `i`: index into `history`.
+    fn load_history(&mut self, i: usize) {
+        let Some(e) = self.history.get(i).cloned() else { return };
+        self.apply_values(&e.settings, None);
+    }
+
+    /// Save the current values (all but position and size) under the name in the name field; the same name
+    /// overwrites. The saved profile becomes the selected one. No G-code change. Errors show in the group.
+    fn save_profile(&mut self) {
+        let name = self.profile_name.trim().to_owned();
+        let res = self.presets_db.lock().unwrap_or_else(|e| e.into_inner()).upsert_raster(RasterPreset { name: name.clone(), settings: self.raster_settings() });
+        match res {
+            Ok(()) => {
+                self.refresh_presets();
+                // adopt the stored spelling
+                let stored = self.presets_db.lock().unwrap_or_else(|e| e.into_inner()).find_raster(&name).map_or(name, |p| p.name.clone());
+                lg_base::settings::set(PROFILE_KEY, Some(stored.clone()));
+                self.profile_name = stored.clone();
+                self.v.profile = Some(stored);
+                self.store_file_set();
+                self.profile_error = None;
+            }
+            Err(e) => self.profile_error = Some(e),
+        }
+    }
+
+    /// True when the values differ from the selected profile (as it applies on this machine).
+    ///
+    /// Returns false without a selection.
+    fn profile_modified(&self) -> bool {
+        self.profile_index().and_then(|i| self.profiles.get(i)).is_some_and(|p| self.values_with(&p.settings) != self.v)
+    }
+
+    /// File name and profile values of this image for the job history.
+    ///
+    /// Returns None without an image.
+    pub fn job_record(&self) -> Option<(String, RasterSettings)> {
+        let src = self.source.as_ref()?;
+        Some((file_name(&src.path), self.raster_settings()))
     }
 
     /// Returns true when the G-code is out of date or being generated (image loaded).
@@ -596,6 +759,8 @@ impl ImageDock {
         self.refresh_settings();
         let mut edited = false;
 
+        self.profile_group(ui, &mut actions);
+        ui.add_space(4.0);
         self.map_group(ui, &mut edited);
         ui.add_space(4.0);
         self.position_group(ui, &mut edited);
@@ -631,6 +796,66 @@ impl ImageDock {
         } else {
             tr_fmt("ImageDock.MapInverted", &[&start, &stop])
         }
+    }
+
+    /// Profile dropdown with the editor button, "modified" note, recent jobs dropdown and the save-as-name row.
+    ///
+    /// `ui`: parent. `actions`: collects editor requests. Picking a profile or a recent job regenerates.
+    fn profile_group(&mut self, ui: &mut Ui, actions: &mut Vec<ImageDockAction>) {
+        grbl_group_box_wide(ui, &tr_plain("ImageDock.GroupProfile"), |ui| {
+            let mut items = vec![tr_plain("ParamsDock.PresetNone")];
+            items.extend(self.profiles.iter().map(|p| p.name.clone()));
+            let mut sel = Some(self.profile_index().map_or(0, |i| i + 1));
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 44.0).max(60.0);
+                if flat_combo(ui, "image-profile", &mut sel, &items, w).changed() {
+                    match sel.unwrap_or(0) {
+                        0 => self.deselect_profile(),
+                        n => self.select_profile(n - 1),
+                    }
+                }
+                if ui.add(ImageButton::new("mdi-database").size(Vec2::splat(17.0))).on_hover_text(tr("ImageDock.EditProfiles")).clicked() {
+                    actions.push(ImageDockAction::OpenPresetEditor);
+                }
+            });
+            if self.profile_modified() {
+                ui.label(RichText::new(tr_plain("ParamsDock.Modified")).small().italics());
+            }
+            // recent job starts: picking one loads its values, the dropdown goes back to its caption
+            if !self.history.is_empty() {
+                let mut items = vec![tr_plain("ImageDock.RecentJobs")];
+                items.extend(self.history.iter().map(history_text));
+                let mut pick = Some(0);
+                let w = (ui.available_width() - 6.0).max(60.0);
+                let r = flat_combo(ui, "image-history", &mut pick, &items, w);
+                if r.on_hover_text(tr_plain("ImageDock.RecentJobsTip")).changed()
+                    && let Some(n) = pick.filter(|n| *n > 0)
+                {
+                    self.load_history(n - 1);
+                }
+            }
+            // save row
+            let mut save = false;
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 28.0).max(60.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut self.profile_name).id(Id::unique("image-profile-name")).hint_text(tr_plain("ImageDock.ProfileNameHint")).desired_width(w));
+                let can_save = !self.profile_name.trim().is_empty();
+                // Enter in the field saves too
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_save {
+                    save = true;
+                }
+                let btn = ui.add_enabled(can_save, ImageButton::new("mdi-content-save").size(Vec2::splat(17.0)));
+                if btn.on_hover_text(tr("ImageDock.SaveProfileTip")).clicked() {
+                    save = true;
+                }
+            });
+            if save {
+                self.save_profile();
+            }
+            if let Some(e) = &self.profile_error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+        });
     }
 
     /// Histogram with the map markers, start / stop inputs and the slope text.
@@ -890,6 +1115,27 @@ impl Default for ImageDock {
     }
 }
 
+/// Local time of a job start.
+///
+/// `secs`: unix seconds. Returns "YYYY-MM-DD HH:MM" (empty when out of range).
+pub(crate) fn started_text(secs: u64) -> String {
+    i64::try_from(secs).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+}
+
+/// Dropdown text of a history entry.
+///
+/// `e`: entry. Returns "<local start time> · <file name>".
+fn history_text(e: &RasterHistoryEntry) -> String {
+    format!("{} · {}", started_text(e.started_unix_secs), e.file)
+}
+
+/// Translated text of a stored direction name, as the direction dropdown shows it.
+///
+/// `name`: `Direction` variant name. Returns the text (Horizontal for an unknown name).
+pub(crate) fn direction_text(name: &str) -> String {
+    enum_item_text(&translate_enum(dir_from_name(name), "Direction"), true)
+}
+
 /// One millimetre input (2 decimals).
 ///
 /// `ui`: parent. `id`: unique id text. `v`: bound value. `min`/`max`: range (out of range shows the red border).
@@ -1002,7 +1248,7 @@ mod tests {
     #[test]
     fn stored_values_are_sanitized() {
         let dirs = raster_directions();
-        let v = ImageUi { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, quality: 99.0, direction: "NewHilbert".into(), start: 0, stop: 1, gamma: 1.0, mark_speed: 0, min_power: 0, max_power: 5, laser_on: 7 }.sanitized(20.0, &dirs);
+        let v = ImageUi { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, quality: 99.0, direction: "NewHilbert".into(), start: 0, stop: 1, gamma: 1.0, mark_speed: 0, min_power: 0, max_power: 5, laser_on: 7, profile: None }.sanitized(20.0, &dirs);
         assert_eq!((v.quality, v.direction.as_str(), v.mark_speed, v.laser_on), (20.0, "Horizontal", 1, 1));
         let v = ImageUi { quality: f64::NAN, ..v }.sanitized(20.0, &dirs);
         assert_eq!(v.quality, 3.0);
@@ -1194,7 +1440,7 @@ mod tests {
         let mut rig = Rig::new(&[]);
         let mut d = image_dock(&p);
         assert_eq!(pump(&mut rig, &mut d), Some(true));
-        d.v = ImageUi { x0: 3.0, y0: 4.0, x1: 63.0, y1: 34.0, quality: 4.5, direction: "Vertical".into(), start: 20, stop: 200, gamma: 1.0, mark_speed: 1500, min_power: 50, max_power: 800, laser_on: 1 };
+        d.v = ImageUi { x0: 3.0, y0: 4.0, x1: 63.0, y1: 34.0, quality: 4.5, direction: "Vertical".into(), start: 20, stop: 200, gamma: 1.0, mark_speed: 1500, min_power: 50, max_power: 800, laser_on: 1, profile: None };
         d.mark_dirty();
         assert_eq!(pump(&mut rig, &mut d), Some(true));
         let get = |k: &str| lg_base::settings::get(k, -1i32);
@@ -1223,7 +1469,7 @@ mod tests {
 
     #[test]
     fn store_dedups_by_path_newest_wins_and_caps() {
-        let v = ImageUi { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, quality: 3.0, direction: "Horizontal".into(), start: 0, stop: 254, gamma: 1.0, mark_speed: 1000, min_power: 0, max_power: 1000, laser_on: 0 };
+        let v = ImageUi { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, quality: 3.0, direction: "Horizontal".into(), start: 0, stop: 254, gamma: 1.0, mark_speed: 1000, min_power: 0, max_power: 1000, laser_on: 0, profile: None };
         let set = |path: &str, t: u64| StoredSet { path: path.into(), saved_unix_secs: t, values: v.clone() };
         let mut s = Vec::new();
         merge_set(&mut s, set("a", 10));
@@ -1266,7 +1512,7 @@ mod tests {
 
     /// Values with only the box set, the rest default. `x0`/`y0`/`x1`/`y1`: corners in mm. Returns the values.
     fn boxed(x0: f32, y0: f32, x1: f32, y1: f32) -> ImageUi {
-        ImageUi { x0, y0, x1, y1, quality: 3.0, direction: "Horizontal".into(), start: 0, stop: 254, gamma: 1.0, mark_speed: 1000, min_power: 0, max_power: 1000, laser_on: 0 }
+        ImageUi { x0, y0, x1, y1, quality: 3.0, direction: "Horizontal".into(), start: 0, stop: 254, gamma: 1.0, mark_speed: 1000, min_power: 0, max_power: 1000, laser_on: 0, profile: None }
     }
 
     #[test]
@@ -1461,13 +1707,164 @@ mod tests {
     fn sets_saved_before_gamma_load_as_linear() {
         let old = r#"{"path":"/x.png","saved_unix_secs":5,"values":{"x0":0.0,"y0":0.0,"x1":10.0,"y1":10.0,"quality":3.0,"direction":"Horizontal","start":0,"stop":254,"mark_speed":1000,"min_power":0,"max_power":1000,"laser_on":0}}"#;
         let set: StoredSet = serde_json::from_str(old).unwrap();
-        assert_eq!(set.values.gamma, 1.0);
+        assert_eq!((set.values.gamma, set.values.profile.clone()), (1.0, None));
         // broken or hand-edited values are repaired
         let mut v = set.values;
         for (g, want) in [(f64::NAN, 1.0), (0.0, 0.1), (99.0, 10.0), (1.234, 1.23)] {
             v.gamma = g;
             assert_eq!(v.clone().sanitized(20.0, &raster_directions()).gamma, want, "{g}");
         }
+    }
+
+    /// Editor on an in-memory preset DB with the image at `p` loaded.
+    fn image_dock_db(p: &Path, db: &SharedPresetDb) -> ImageDock {
+        let mut d = ImageDock::with_presets(db.clone());
+        d.load_image(p).unwrap();
+        d
+    }
+
+    fn memory_db() -> SharedPresetDb {
+        Arc::new(std::sync::Mutex::new(lg_services::layer_presets::PresetDb::in_memory(vec![])))
+    }
+
+    #[test]
+    fn profile_saves_everything_but_the_placement_and_loads_into_another_image() {
+        let _g = settings_guard();
+        let db = memory_db();
+        let p = write_png("profile", 20, 10, |_| 100);
+        let mut d = image_dock_db(&p, &db);
+        d.limits.max_pwm = 1000;
+        d.v = ImageUi { x0: 3.0, y0: 4.0, x1: 23.0, y1: 14.0, quality: 5.0, direction: "Vertical".into(), start: 20, stop: 200, gamma: 1.8, mark_speed: 1500, min_power: 50, max_power: 800, laser_on: 1, profile: None };
+        d.profile_name = "  Slate ".into();
+        d.save_profile();
+        assert_eq!(d.profile_error, None);
+        assert_eq!((d.v.profile.as_deref(), d.profile_name.as_str()), (Some("Slate"), "Slate"));
+        let stored = db.lock().unwrap().find_raster("slate").unwrap().settings.clone();
+        assert_eq!(stored, RasterSettings { start: 20, stop: 200, gamma: 1.8, quality: 5.0, direction: "Vertical".into(), speed: 1500, min_power_pct: 5.0, max_power_pct: 80.0, laser_on: "M4".into() });
+        assert!(!d.profile_modified());
+        // an edit shows "modified", going back clears it
+        d.v.gamma = 2.0;
+        assert!(d.profile_modified());
+        d.v.gamma = 1.8;
+        assert!(!d.profile_modified());
+        // the per-file store remembers the selection
+        assert_eq!(load_sets()[0].values.profile.as_deref(), Some("Slate"));
+
+        // another image: profile values come in, its own position and size stay, it regenerates
+        let p2 = write_png("profile2", 10, 10, |_| 0);
+        let mut e = image_dock_db(&p2, &db);
+        e.limits.max_pwm = 1000;
+        (e.v.x0, e.v.y0, e.v.x1, e.v.y1) = (50.0, 60.0, 70.0, 80.0);
+        assert_eq!(e.profiles.len(), 1);
+        e.dirty = false;
+        e.select_profile(0);
+        assert!(e.dirty);
+        let want = ImageUi { x0: 50.0, y0: 60.0, x1: 70.0, y1: 80.0, profile: Some("Slate".into()), ..d.v.clone() };
+        assert_eq!(e.v, want);
+        assert_eq!(lg_base::settings::get(PROFILE_KEY, None::<String>).as_deref(), Some("Slate"));
+        // "(none)": values stay
+        e.deselect_profile();
+        assert_eq!((e.v.profile.clone(), e.v.gamma), (None, 1.8));
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(&p2);
+    }
+
+    #[test]
+    fn profile_power_follows_the_machine_max_s() {
+        let _g = settings_guard();
+        let db = memory_db();
+        let p = write_png("profile-pwm", 10, 10, |_| 0);
+        let mut d = image_dock_db(&p, &db);
+        d.limits.max_pwm = 255;
+        let s = RasterSettings { start: 0, stop: 254, gamma: 1.0, quality: 99.0, direction: "Nope".into(), speed: 900, min_power_pct: 80.0, max_power_pct: 80.0, laser_on: "M3".into() };
+        let v = d.values_with(&s);
+        // 80 % of 255 = 204; S-MIN stays below S-MAX; quality capped; unknown direction -> Horizontal
+        assert_eq!((v.max_power, v.min_power, v.quality, v.direction.as_str()), (204, 203, d.max_quality, "Horizontal"));
+        // S-MAX never 0
+        let v = d.values_with(&RasterSettings { max_power_pct: 0.0, min_power_pct: 0.0, ..s.clone() });
+        assert_eq!((v.max_power, v.min_power), (1, 0));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn job_start_records_history_and_a_pick_loads_it() {
+        let _g = settings_guard();
+        let p = write_png("history", 20, 10, |_| 127);
+        let mut h = Harness::new();
+        open_in_dock(&mut h, &p);
+        // no history yet: no recent jobs dropdown
+        assert!(!h.shows(&tr_plain("ImageDock.RecentJobs")));
+        h.type_into("image-gamma", "2");
+        h.settle();
+        let at_start = h.image().v.clone();
+        h.job.record_raster_history();
+        h.frame(vec![]);
+        let hist = h.image().history.clone();
+        assert_eq!(hist.len(), 1);
+        assert_eq!((hist[0].job, hist[0].file.as_str(), hist[0].settings.gamma), (1, "img.png", 2.0));
+        assert!(h.shows(&tr_plain("ImageDock.RecentJobs")));
+
+        // change values, then load the recorded job start back
+        h.type_into("image-gamma", "0.5");
+        h.type_into("image-stop", "100");
+        h.settle();
+        assert_ne!(h.image().v, at_start);
+        h.click_text(&tr_plain("ImageDock.RecentJobs"));
+        h.click_text(&history_text(&hist[0]));
+        h.settle();
+        assert_eq!(h.image().v, at_start);
+        // the dropdown is back on its caption, the values reach the G-code
+        assert!(h.shows(&tr_plain("ImageDock.RecentJobs")));
+        let (min, max) = (at_start.min_power, at_start.max_power);
+        assert_eq!(burn_levels(&h.all_lines()), vec![PowerMap { start: 0, stop: 254, gamma: 2.0 }.power(127, min, max) as i64]);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn job_start_with_two_images_is_one_history_job() {
+        let _g = settings_guard();
+        let (p1, p2) = (write_png("hist-a", 10, 10, |_| 0), write_png("hist-b", 10, 10, |_| 200));
+        let mut h = Harness::new();
+        open_in_dock(&mut h, &p1);
+        h.job.add_image(&p2, true).unwrap();
+        assert!(h.wait());
+        h.job.record_raster_history();
+        h.job.record_raster_history();
+        let hist = h.image().history.clone();
+        // newest start first, images in job order inside a start
+        assert_eq!(hist.iter().map(|e| e.job).collect::<Vec<_>>(), [2, 2, 1, 1]);
+        assert!(hist.iter().all(|e| e.file == "img.png"));
+        let _ = (std::fs::remove_file(&p1), std::fs::remove_file(&p2));
+    }
+
+    #[test]
+    fn profile_save_and_pick_through_the_dock() {
+        let _g = settings_guard();
+        let p = write_png("profile-ui", 20, 10, |_| 127);
+        let mut h = Harness::new();
+        open_in_dock(&mut h, &p);
+        assert!(h.shows(&tr_plain("ImageDock.GroupProfile")) && h.shows(&tr_plain("ParamsDock.PresetNone")));
+        h.type_into("image-gamma", "1.5");
+        h.settle();
+        // Enter in the name field saves; no G-code change
+        h.type_into("image-profile-name", "Birch");
+        assert!(!h.job.needs_apply());
+        assert_eq!(h.image().v.profile.as_deref(), Some("Birch"));
+        assert!(h.shows("Birch") && !h.shows(&tr_plain("ParamsDock.Modified")));
+        h.type_into("image-gamma", "3");
+        h.settle();
+        assert!(h.shows(&tr_plain("ParamsDock.Modified")));
+        // "(none)" keeps the values, picking the profile again loads it: gamma back to 1.5
+        // (the first "Birch" on screen is the dropdown, the last one the name field)
+        h.click_first_text("Birch");
+        h.click_text(&tr_plain("ParamsDock.PresetNone"));
+        assert_eq!((h.image().v.profile.clone(), h.image().v.gamma), (None, 3.0));
+        h.click_first_text(&tr_plain("ParamsDock.PresetNone"));
+        h.click_text("Birch");
+        h.settle();
+        assert_eq!((h.image().v.profile.as_deref(), h.image().v.gamma), (Some("Birch"), 1.5));
+        assert!(!h.shows(&tr_plain("ParamsDock.Modified")));
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

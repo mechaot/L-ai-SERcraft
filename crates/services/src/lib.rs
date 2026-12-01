@@ -27,6 +27,7 @@ pub mod image_processor;
 pub mod layer_presets;
 pub mod project;
 pub mod raster_dock;
+pub mod raster_presets;
 pub mod wifi_discovery;
 
 /// Shared test setup: isolated settings file and data dir (the settings store is process global).

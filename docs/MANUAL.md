@@ -127,7 +127,7 @@ How the settings behave:
 * **Enabled** off skips the layer. Example: engrave first, check the result, then enable `Cut` only.
 * **Sync layer settings** copies the current layer's values, except *Enabled*, to all other layers.
 * **Presets:** type a name (e.g. `Cut 3 mm plywood`) in *Preset name* and click the save button. Later, pick the
-  preset in the *Preset* box for any layer. The database button opens the preset list.
+  preset in the *Preset* box for any layer. The database button opens the preset list (tab *Vector layers*).
 * **Fill options:**
   * *Line distance* sets the hatch spacing: smaller is darker and slower.
   * *Cross hatch (+90°)* adds a second, perpendicular hatch.
@@ -154,6 +154,26 @@ A raster image (JPG, JPEG, BMP, PNG, GIF) opens with *File ▸ Open File* straig
 same place where SVG settings live, and is engraved **line to line**. The G-code is generated at once and
 regenerates after every committed edit: Enter or leaving an input field, or releasing a histogram marker. The
 preview follows, also after the target size changed.
+
+## Profiles and recent jobs
+
+A **profile** holds every value of the dock except position and size: Start, Stop, Gamma, direction, lines per
+mm, engraving speed, laser mode, S-MIN and S-MAX.
+
+* **Save:** type a name (e.g. `Slate photo`) in *Profile name* and click the save button, or press Enter. The same
+  name overwrites. The saved profile becomes the selected one.
+* **Load:** pick it in the *Profile* box. Its values replace the current ones, position and size stay, and the
+  G-code regenerates. *(modified)* shows when the values differ from the selected profile; to go back to the
+  saved values, pick *(none)* and then the profile again. *(none)* keeps the values.
+* **Recent jobs:** every job start (*Run*, or *start from the beginning* in the resume question) saves the values
+  of each raster image in the job. The last 10 job starts are kept, older ones drop out. *Load from a recent
+  job…* lists them by start time and file name; picking one loads its values like a profile (no profile is
+  selected afterwards). Resuming from a line or running from a position adds no entry.
+* Power is stored in % of the machine's maximum S value (`$30`), so a profile also fits a machine with another
+  `$30`.
+* The database button opens the preset list. Its *Raster profiles* tab lists and deletes profiles, the *Recent
+  raster jobs* tab shows the history. Profiles and history are in the same file as the layer presets
+  (`LayerPresets.json` in the configuration folder).
 
 ## Brightness to power
 
