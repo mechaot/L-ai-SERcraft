@@ -72,6 +72,10 @@ On Linux your user must be allowed to open serial ports (usually the `dialout` o
 adapters need no driver on Linux. If the window does not appear under some Wayland setups, run with
 `WAYLAND_DISPLAY` unset to use X11.
 
+While a job runs (also paused) the screen saver, screen blanking, standby and hibernation are held off. Linux
+uses the XDG desktop portal (else `org.freedesktop.ScreenSaver`) plus a logind sleep lock, so a manual suspend
+meanwhile asks for the admin password; check with `systemd-inhibit --list`.
+
 Settings and data live in `~/.config/L-ai-SERcraft/` (Linux) or `%APPDATA%\L-ai-SERcraft\` (Windows). An existing `LaserGRBL` config folder is copied there once on first start (the old folder is left alone); file names inside keep the original names. An existing
 Windows `LaserGRBL.Settings.bin` is imported on first start; custom-button `.zbn` files and `.lps` projects from
 the Windows version can be imported, and `.zbn` exports stay readable by Windows LaserGRBL.

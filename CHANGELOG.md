@@ -3,6 +3,12 @@
 All notable changes to L-ai-SERcraft. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 newest first.
 
+## Unreleased
+
+### Added
+
+- While a job runs (also paused) the computer stays awake: no screen saver, screen blanking, standby or hibernation, like a video player. Linux: XDG desktop portal (else `org.freedesktop.ScreenSaver`) plus a logind sleep lock; Windows: `SetThreadExecutionState`; macOS: IOKit power assertions. Released when the job ends or the app closes.
+
 ## 1.8.0 - 2026-12-01
 
 ### Added

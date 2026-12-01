@@ -9,6 +9,7 @@
 
 mod app_state;
 mod forms;
+mod keep_awake;
 mod main_form;
 mod ui;
 

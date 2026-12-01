@@ -16,6 +16,8 @@ use lg_gcode::Firmware;
 use lg_services::custom_button::CustomButtons;
 use lg_services::hotkeys::{HotKeyContext, HotKeysManager};
 
+use crate::keep_awake::KeepAwake;
+
 /// C# `UpdateTimer.Interval` is 200 ms, the port repaints every 100 ms.
 pub const REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -35,6 +37,8 @@ pub struct AppState {
     pub started: Instant,
     /// Events seen but not yet consumed (kept for tests and for forms that peek).
     backlog: Mutex<Vec<CoreEvent>>,
+    /// No screen saver, standby or hibernation while a job runs; held for its watcher thread.
+    _keep_awake: KeepAwake,
 }
 
 impl AppState {
@@ -54,7 +58,8 @@ impl AppState {
         if let Err(e) = lasergrbl_core::sincro_start::start_listen(core.clone(), Some(handler)) {
             lg_base::logger::log_message("SincroStart", &format!("listen failed: {e}"));
         }
-        AppState { core, events: rx, custom_buttons, hotkeys, sincro_run, started: Instant::now(), backlog: Mutex::new(Vec::new()) }
+        let keep_awake = KeepAwake::start(core.clone());
+        AppState { core, events: rx, custom_buttons, hotkeys, sincro_run, started: Instant::now(), backlog: Mutex::new(Vec::new()), _keep_awake: keep_awake }
     }
 
     /// Take every pending core event.

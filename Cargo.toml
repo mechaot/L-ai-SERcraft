@@ -57,6 +57,9 @@ egui_extras = { version = "0.37", features = ["image"] }
 # Wayland CSD: adwaita frame w/ title text (fallback frame = blank gray bar)
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
+# Linux keep-awake while a job runs: D-Bus (portal / ScreenSaver / logind); zbus 6 is async only, pollster blocks
+zbus = { version = "6.6", default-features = false, features = ["default-rt"] }
+pollster = "0.4"
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -31,3 +31,5 @@ log.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 winit.workspace = true
+zbus.workspace = true
+pollster.workspace = true
