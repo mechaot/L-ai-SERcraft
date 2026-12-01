@@ -316,6 +316,24 @@ File: [`manual/ruler-mat-400.svg`](manual/ruler-mat-400.svg) (400 × 400 mm). Ge
 * Dashes are real short lines, the importer ignores `stroke-dasharray`.
 * About 44 m of burned line: roughly 45 minutes at 1000 mm/min plus travel.
 
+## Quick version
+
+File: [`manual/ruler-mat-400-reduced.svg`](manual/ruler-mat-400-reduced.svg). Only the 10 mm grid (10 … 390 mm),
+the dashed 45° lines and the dashed Ø 50 center circle. It has no ruler band, border, text, rings, 30°/60° lines or
+center cross. It lies at the same place as the full mat, so you can engrave the full mat over it later.
+
+| Element | Look | Layer |
+| --- | --- | --- |
+| grid lines every 50 mm (50 … 350) | solid | `grid_50` |
+| the other 10 mm grid lines | dashed (3 on, 2 off), a dash centered on every crossing | `grid_10` |
+| 45° lines, every 100 mm | long dash (8 on, 3 off) | `diag_45` |
+| center circle, Ø 50 mm | short dash | `center_circle` |
+
+* About 23 m of burned line: roughly 25 minutes at 1000 mm/min plus the short hops between dashes.
+* The lines run back and forth (serpentine), so beam-off travel is only the 2 mm gaps between dashes plus a few
+  metres between lines. The full mat travels several hundred metres between its many small strokes.
+* The layers are separate rows in the job list, so the solid 50 mm lines can get more power than the rest.
+
 ## Other sizes
 
 `make_ruler_mat.py` writes the SVG (Python 3, stdlib only). The constants at the top set board size, band width,
@@ -325,4 +343,5 @@ The script refuses to write when a line or text leaves the board or two labels o
 ```sh
 python3 -I docs/manual/make_ruler_mat.py            # writes docs/manual/ruler-mat-400.svg
 python3 -I docs/manual/make_ruler_mat.py mat.svg    # other output file
+python3 -I docs/manual/make_ruler_mat.py --reduced  # writes docs/manual/ruler-mat-400-reduced.svg
 ```

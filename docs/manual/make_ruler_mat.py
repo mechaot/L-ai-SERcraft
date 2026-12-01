@@ -4,7 +4,9 @@
 
 """Generate 400x400 mm ruler mat SVG for laser engraving onto base board.
 
-Usage: python3 -I docs/manual/make_ruler_mat.py [out.svg]   (default: ruler-mat-400.svg next to this script)
+Usage: python3 -I docs/manual/make_ruler_mat.py [--reduced] [out.svg]
+  default out: ruler-mat-400.svg, with --reduced ruler-mat-400-reduced.svg (next to this script).
+  --reduced: quick mat, only 10 mm grid (solid every 50 mm, else dashed), dashed 45 deg lines and center circle.
 
 All geometry is stroke-only paths. Dashes are real segments (no stroke-dasharray).
 Text uses Hershey single-stroke glyphs from crates/hershey/src/data.rs.
@@ -35,6 +37,7 @@ R_MARK = 1.3  # ring radius around tagged crossings
 DASH_45 = [8.0, 3.0]
 DASH_30_60 = [6.0, 1.5, 1.0, 1.5]
 DASH_CIRCLE = [2.5, 1.5]
+DASH_GRID = [3.0, 2.0]  # reduced mat, 10 mm lines; a dash sits centered on every crossing
 
 DIAG_SPACING = 100.0  # 45 deg family spacing along X; 0 = main diagonals only
 CIRCLE_D = 50.0
@@ -319,11 +322,12 @@ class Mat:
         """All padded label rects. Returns list of polygons."""
         return [lab.corners(HOLE_PAD) for labs in self.labels.values() for lab in labs] + self.extra_holes
 
-    def line(self, layer: str, p0, p1, pattern=None, anchor=None) -> None:
+    def line(self, layer: str, p0, p1, pattern=None, anchor=None, reverse: bool = False) -> None:
         """Add (dashed) line with gaps at labels.
 
         layer: group id. p0, p1: ends. pattern: dash list or None.
         anchor: point on line where dash phase 0 sits, default p0.
+        reverse: emit from p1 to p0 (same dashes, only the burn direction flips).
         """
         L = math.dist(p0, p1)
         if L < 1e-9:
@@ -338,9 +342,11 @@ class Mat:
             if r:
                 ivs = subtract(ivs, (r[0] * L, r[1] * L))
         ux, uy = (p1[0] - p0[0]) / L, (p1[1] - p0[1]) / L
+        ivs = [(a, b) for a, b in ivs if b - a > 0.3]
+        if reverse:
+            ivs = [(b, a) for a, b in reversed(ivs)]
         for a, b in ivs:
-            if b - a > 0.3:
-                self.seg(layer, (p0[0] + ux * a, p0[1] + uy * a), (p0[0] + ux * b, p0[1] + uy * b))
+            self.seg(layer, (p0[0] + ux * a, p0[1] + uy * a), (p0[0] + ux * b, p0[1] + uy * b))
 
     def dashed_circle(self, layer: str, c, r: float, pattern) -> None:
         """Add dashed circle as arc paths, dashes symmetric about top.
@@ -416,12 +422,12 @@ class Mat:
                     bad.append(f"{a.text}@({a.cx:.1f},{a.cy:.1f}) vs {b.text}@({b.cx:.1f},{b.cy:.1f})")
         return bad
 
-    def svg(self) -> str:
-        """Serialize. Returns SVG text."""
+    def svg(self, title: str) -> str:
+        """Serialize. title: SVG <title>. Returns SVG text."""
         out = [
             '<?xml version="1.0" encoding="UTF-8"?>',
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{SIZE:g}mm" height="{SIZE:g}mm" viewBox="0 0 {SIZE:g} {SIZE:g}">',
-            "  <title>Ruler mat 400 x 400 mm</title>",
+            f"  <title>{title}</title>",
             f'  <g fill="none" stroke="#000000" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round">',
         ]
         for name, ds in self.layers.items():
@@ -517,25 +523,11 @@ def build() -> Mat:
         m.seg("ticks", (0, v), (L, v))
         m.seg("ticks", (SIZE, v), (SIZE - L, v))
 
-    # 45 deg family through grid crossings, clipped to grid
-    big = 2 * SIZE
-    offs = [0.0]
-    if DIAG_SPACING > 0:
-        k = 1
-        while k * DIAG_SPACING < hi - lo:
-            offs += [k * DIAG_SPACING, -k * DIAG_SPACING]
-            k += 1
-    for off in offs:
-        for slope in (1, -1):
-            # line through (cx + off, cy) with given slope
-            p0 = (cx + off - big, cy - slope * big)
-            p1 = (cx + off + big, cy + slope * big)
-            seg = clip_line_to_box(p0, p1, lo, hi)
-            if seg and math.dist(*seg) > 5:
-                # anchor dash phase at nearest point to center
-                m.line("diag_45", seg[0], seg[1], DASH_45, anchor=(cx + off, cy))
+    for _, p0, p1, anchor in diag_45_lines():
+        m.line("diag_45", p0, p1, DASH_45, anchor=anchor)
 
     # 30 / 60 deg lines through center
+    big = 2 * SIZE
     for ang in (30, 60, 120, 150):
         a = math.radians(ang)
         d = (math.cos(a), -math.sin(a))
@@ -557,10 +549,85 @@ def build() -> Mat:
     return m
 
 
+def diag_45_lines():
+    """45 deg family through grid crossings, DIAG_SPACING apart along X, clipped to the grid.
+
+    Returns [(slope, p0, p1, anchor)]; anchor = point nearest the center, where the dash phase sits.
+    """
+    lo, hi = BAND, SIZE - BAND
+    cx, cy = CENTER
+    big = 2 * SIZE
+    offs = [0.0]
+    if DIAG_SPACING > 0:
+        k = 1
+        while k * DIAG_SPACING < hi - lo:
+            offs += [k * DIAG_SPACING, -k * DIAG_SPACING]
+            k += 1
+    out = []
+    for off in offs:
+        for slope in (1, -1):
+            # line through (cx + off, cy) with given slope
+            p0 = (cx + off - big, cy - slope * big)
+            p1 = (cx + off + big, cy + slope * big)
+            seg = clip_line_to_box(p0, p1, lo, hi)
+            if seg and math.dist(*seg) > 5:
+                out.append((slope, seg[0], seg[1], (cx + off, cy)))
+    return out
+
+
+def order_lines(lines, pen):
+    """Nearest-neighbour line order with flips, to keep beam-off travel short (the importer keeps file order).
+
+    lines: [(p0, p1, data)]. pen: laser position before the first line.
+    Returns ([(p0, p1, data, reverse)], pen after the last line).
+    """
+    todo = list(lines)
+    out = []
+    while todo:
+        i = min(range(len(todo)), key=lambda j: min(math.dist(pen, todo[j][0]), math.dist(pen, todo[j][1])))
+        p0, p1, data = todo.pop(i)
+        rev = math.dist(pen, p1) < math.dist(pen, p0)
+        out.append((p0, p1, data, rev))
+        pen = p0 if rev else p1
+    return out, pen
+
+
+def build_reduced() -> Mat:
+    """Lay out the quick mat: 10 mm grid (solid every 50 mm, dashed between), dashed 45 deg lines,
+    dashed center circle.
+
+    No ruler band, border, text, rings, 30/60 deg lines or center cross. Lines run serpentine.
+    Returns filled Mat.
+    """
+    m = Mat()
+    lo, hi = BAND, SIZE - BAND
+    pen = (0.0, SIZE)  # machine origin, bottom-left
+    steps = range(int(lo), int(hi) + 1, 10)
+    families = []  # (layer, [(p0, p1, (pattern, anchor))])
+    for layer, pattern, keep in (("grid_50", None, lambda v: v % 50 == 0), ("grid_10", DASH_GRID, lambda v: v % 50 != 0)):
+        vs = [v for v in steps if keep(v)]
+        # anchor on the grid edge crossing, so every crossing gets a centered dash
+        families.append((layer, [((v, lo), (v, hi), (pattern, (v, lo))) for v in vs]))
+        families.append((layer, [((lo, v), (hi, v), (pattern, (lo, v))) for v in vs]))
+    diags = diag_45_lines()
+    for slope in (1, -1):
+        families.append(("diag_45", [(p0, p1, (DASH_45, a)) for s, p0, p1, a in diags if s == slope]))
+    for layer, lines in families:
+        ordered, pen = order_lines(lines, pen)
+        for p0, p1, (pattern, anchor), rev in ordered:
+            m.line(layer, p0, p1, pattern, anchor=anchor, reverse=rev)
+    m.dashed_circle("center_circle", CENTER, CIRCLE_D / 2, DASH_CIRCLE)
+    return m
+
+
 def main() -> int:
     """Build, validate, write SVG. Returns exit code."""
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name("ruler-mat-400.svg")
-    m = build()
+    args = sys.argv[1:]
+    reduced = "--reduced" in args
+    args = [a for a in args if a != "--reduced"]
+    name, title = ("ruler-mat-400-reduced.svg", "Ruler mat 400 x 400 mm, reduced") if reduced else ("ruler-mat-400.svg", "Ruler mat 400 x 400 mm")
+    out = Path(args[0]) if args else Path(__file__).with_name(name)
+    m = build_reduced() if reduced else build()
     # everything must be engravable: inside [0, SIZE] incl. half stroke
     eps = 1e-6
     bad = [p for p in m.all_pts if not (-eps <= p[0] <= SIZE + eps and -eps <= p[1] <= SIZE + eps)]
@@ -583,7 +650,7 @@ def main() -> int:
         print("out of bounds:", bad[:5], txt_bad[:5])
         print("overlaps:", overlaps[:10])
         return 1
-    out.write_text(m.svg())
+    out.write_text(m.svg(title))
     xs = [p[0] for p in m.all_pts]
     ys = [p[1] for p in m.all_pts]
     print(f"wrote {out}  bbox x[{min(xs):.2f},{max(xs):.2f}] y[{min(ys):.2f},{max(ys):.2f}]  labels={len(txt)}")
